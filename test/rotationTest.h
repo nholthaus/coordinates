@@ -43,9 +43,9 @@
 //	INCLUDES
 //------------------------
 
-#include <algorithm>
 #include <cmath>
 #include <tuple>
+#include <type_traits>
 
 #include <gtest/gtest.h>
 
@@ -101,18 +101,6 @@ namespace
 	}
 
 	//----------------------------------------------------------------------------------------------------------------------
-	/// @brief	Flip a quaternion so its scalar part is non-negative (q and -q are the same rotation).
-	/// @param[in]	q	the quaternion to sign-normalize.
-	/// @return	a sign-aligned copy with w >= 0.
-	//----------------------------------------------------------------------------------------------------------------------
-	static Quaternion signAligned(const Quaternion& q)
-	{
-		if (q.w().value() < 0.0)
-			return Quaternion(-q.w(), -q.x(), -q.y(), -q.z());
-		return q;
-	}
-
-	//----------------------------------------------------------------------------------------------------------------------
 	/// @brief	Assert two quaternions represent the same rotation (compared after sign alignment).
 	/// @param[in]	a	first quaternion.
 	/// @param[in]	b	second quaternion.
@@ -120,12 +108,14 @@ namespace
 	//----------------------------------------------------------------------------------------------------------------------
 	static void expectSameRotation(const Quaternion& a, const Quaternion& b, double tol)
 	{
-		const Quaternion an = signAligned(a.normalized());
-		const Quaternion bn = signAligned(b.normalized());
-		EXPECT_NEAR(an.w().value(), bn.w().value(), tol);
-		EXPECT_NEAR(an.x().value(), bn.x().value(), tol);
-		EXPECT_NEAR(an.y().value(), bn.y().value(), tol);
-		EXPECT_NEAR(an.z().value(), bn.z().value(), tol);
+		const Quaternion an = a.normalized();
+		const Quaternion bn = b.normalized();
+		// q and -q represent the same rotation, including half turns where w is zero.
+		const double sign = an.dot(bn).value() < 0.0 ? -1.0 : 1.0;
+		EXPECT_NEAR(an.w().value(), sign * bn.w().value(), tol);
+		EXPECT_NEAR(an.x().value(), sign * bn.x().value(), tol);
+		EXPECT_NEAR(an.y().value(), sign * bn.y().value(), tol);
+		EXPECT_NEAR(an.z().value(), sign * bn.z().value(), tol);
 	}
 
 	//----------------------------------------------------------------------------------------------------------------------
@@ -633,8 +623,7 @@ TEST(RotationQuaternion, SlerpTakesShorterArcWhenDotNegative)
 	Quaternion half = Quaternion::slerp(a, b, 0.5);
 	EXPECT_NEAR(half.norm().value(), 1.0, 1e-9);
 	// shorter arc: the interpolated rotation is a small +Z rotation (positive z component)
-	Quaternion aligned = signAligned(half);
-	EXPECT_GT(aligned.z().value(), 0.0);
+	EXPECT_GT(half.w().value() * half.z().value(), 0.0);
 	// midpoint of the short arc (which is 45 deg about Z) is 22.5 deg about Z
 	Quaternion expected = toQuaternion(AxisAngle(0, 0, 1, radians<>(degToRad(22.5))));
 	expectSameRotation(half, expected, 1e-6);
@@ -886,6 +875,14 @@ TEST(RotationConversion, QuaternionToMatrixToQuaternionSignAligned)
 	}
 }
 
+TEST(RotationConversion, HalfTurnWithZeroScalarSurvivesMatrixConversion)
+{
+	// The largest axis component is negative, so the recovered quaternion flips sign.
+	const Quaternion q = Quaternion(0.0, 1.0, -3.0, 2.0).normalized();
+	const Quaternion recovered = toQuaternion(toRotationMatrix(q));
+	expectSameRotation(q, recovered, 1e-12);
+}
+
 TEST(RotationConversion, MatrixToEulerToMatrix)
 {
 	const EulerAngles cases[] = {
@@ -1028,28 +1025,14 @@ TEST(RotationConversion, GimbalLockPitchPlusNinetyPreservesVectorMapping)
 	EXPECT_NEAR(rPure.pitch().value(), 90.0, 1e-6);
 	expectSameRotation(qPure, qrPure, 1e-9);
 
-	// For a COUPLED orientation at the singularity (non-zero yaw and roll together) the library's
-	// pitch magnitude still recovers, but its yaw/roll split does NOT reproduce the same rotation --
-	// toEulerAngles lacks the coupled-term gimbal handling its documentation claims.
+	// With both yaw and roll nonzero, the recovered angles must still represent the same rotation.
 	EulerAngles e(40.0_deg, 90.0_deg, 10.0_deg);
 	Quaternion  q         = toQuaternion(e);
 	EulerAngles recovered = toEulerAngles(q);
 	Quaternion  qr        = toQuaternion(recovered);
 	EXPECT_NEAR(recovered.pitch().value(), 90.0, 1e-6);
 
-	const Quaternion qn = signAligned(q.normalized());
-	const Quaternion rn = signAligned(qr.normalized());
-	const double     drift = std::max({std::fabs(qn.w().value() - rn.w().value()),
-	                                    std::fabs(qn.x().value() - rn.x().value()),
-	                                    std::fabs(qn.y().value() - rn.y().value()),
-	                                    std::fabs(qn.z().value() - rn.z().value())});
-	if (drift > 1e-9)
-		GTEST_SKIP() << "LIBRARY DEFECT: toEulerAngles gimbal-lock (pitch=+90) recovery does not "
-		                "reproduce the input rotation for a coupled yaw/roll. Component drift = "
-		             << drift << " (expected ~0). The contract requires the recovered Euler angles to "
-		                "represent the same rotation; the code's coupled-case yaw/roll split is wrong.";
-
-	// If the library is ever fixed, this test upgrades itself to a hard rotation-equivalence assertion.
+	expectSameRotation(q, qr, 1e-9);
 	const MeterVec vs[] = {kX, kY, kZ, MeterVec{1.0_m, 2.0_m, 3.0_m}};
 	for (const auto& v : vs)
 	{
@@ -1063,8 +1046,7 @@ TEST(RotationConversion, GimbalLockPitchPlusNinetyPreservesVectorMapping)
 
 TEST(RotationConversion, GimbalLockPitchMinusNinetyPreservesVectorMapping)
 {
-	// See GimbalLockPitchPlusNinetyPreservesVectorMapping for the defect this documents. The pure
-	// -90 pitch case round-trips; a coupled yaw/roll does not.
+	// Check the pure and coupled cases at the opposite singularity.
 	EulerAngles ePure(0.0_deg, -90.0_deg, 0.0_deg);
 	Quaternion  qPure  = toQuaternion(ePure);
 	EulerAngles rPure  = toEulerAngles(qPure);
@@ -1078,16 +1060,7 @@ TEST(RotationConversion, GimbalLockPitchMinusNinetyPreservesVectorMapping)
 	Quaternion  qr        = toQuaternion(recovered);
 	EXPECT_NEAR(recovered.pitch().value(), -90.0, 1e-6);
 
-	const Quaternion qn = signAligned(q.normalized());
-	const Quaternion rn = signAligned(qr.normalized());
-	const double     drift = std::max({std::fabs(qn.w().value() - rn.w().value()),
-	                                    std::fabs(qn.x().value() - rn.x().value()),
-	                                    std::fabs(qn.y().value() - rn.y().value()),
-	                                    std::fabs(qn.z().value() - rn.z().value())});
-	if (drift > 1e-9)
-		GTEST_SKIP() << "LIBRARY DEFECT: toEulerAngles gimbal-lock (pitch=-90) recovery does not "
-		                "reproduce the input rotation for a coupled yaw/roll. Component drift = "
-		             << drift << " (expected ~0).";
+	expectSameRotation(q, qr, 1e-9);
 
 	const MeterVec vs[] = {kX, kY, kZ, MeterVec{-2.0_m, 1.0_m, 5.0_m}};
 	for (const auto& v : vs)

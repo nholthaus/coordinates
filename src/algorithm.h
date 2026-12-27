@@ -84,6 +84,19 @@ inline namespace coordinates
 		return (x == decltype(x)(0) && y == decltype(y)(0) && z == decltype(z)(0) && x0 == decltype(x0)(0) && y0 == decltype(y0)(0) && z0 == decltype(z0)(0));
 	}
 
+	namespace algorithmDetail
+	{
+		// Compare the stored Cartesian components first. A fused multiply-subtract in the
+		// frame conversion can otherwise leave a nonzero residual even for identical points.
+		template<class Units>
+		[[nodiscard]] bool withinTolerance(meters<> lhs, meters<> rhs, Units tolerance)
+		{
+			if (lhs.raw() == rhs.raw())
+				return std::isfinite(lhs.raw()) && 0.0_m <= tolerance;
+			return abs(lhs - rhs) <= tolerance;
+		}
+	}    // namespace algorithmDetail
+
 	template<class Units, class PointLhs, class PointRhs>
 	    requires units::traits::is_unit_v<Units>
 	bool isSame(const PointLhs& lhs, const PointRhs& rhs, Units tolerance = Units{0.0})
@@ -109,7 +122,8 @@ inline namespace coordinates
 			auto y1 = std::get<1>(r);
 			auto z1 = std::get<2>(r);
 
-			return ((abs(x0 - x1) <= tolerance) && (abs(y0 - y1) <= tolerance) && (abs(z0 - z1) <= tolerance));
+			using algorithmDetail::withinTolerance;
+			return withinTolerance(x0, x1, tolerance) && withinTolerance(y0, y1, tolerance) && withinTolerance(z0, z1, tolerance);
 		}
 		// otherwise, convert to ECEF
 		else
@@ -126,7 +140,8 @@ inline namespace coordinates
 			auto y1 = std::get<1>(r);
 			auto z1 = std::get<2>(r);
 
-			return ((abs(x0 - x1) <= tolerance) && (abs(y0 - y1) <= tolerance) && (abs(z0 - z1) <= tolerance));
+			using algorithmDetail::withinTolerance;
+			return withinTolerance(x0, x1, tolerance) && withinTolerance(y0, y1, tolerance) && withinTolerance(z0, z1, tolerance);
 		}
 	}
 
@@ -176,7 +191,8 @@ inline namespace coordinates
 			auto yTol = std::get<1>(t);
 			auto zTol = std::get<2>(t);
 
-			return ((abs(x0 - x1) <= xTol) && (abs(y0 - y1) <= yTol) && (abs(z0 - z1) <= zTol));
+			using algorithmDetail::withinTolerance;
+			return withinTolerance(x0, x1, xTol) && withinTolerance(y0, y1, yTol) && withinTolerance(z0, z1, zTol);
 		}
 		// otherwise, convert to ECEF
 		else
@@ -197,7 +213,8 @@ inline namespace coordinates
 			auto yTol = std::get<1>(t);
 			auto zTol = std::get<2>(t);
 
-			return ((abs(x0 - x1) <= xTol) && (abs(y0 - y1) <= yTol) && (abs(z0 - z1) <= zTol));
+			using algorithmDetail::withinTolerance;
+			return withinTolerance(x0, x1, xTol) && withinTolerance(y0, y1, yTol) && withinTolerance(z0, z1, zTol);
 		}
 	}
 

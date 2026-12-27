@@ -67,11 +67,13 @@ inline namespace coordinates
 	template<std::size_t KeepCount>
 	consteval std::array<CartesianTuple, KeepCount> simplify(const CartesianVector& polygon)
 	{
-		// The plan-area of the triangle a-b-c (half the cross product of the two edges), in square meters.
+		// Compare twice the plan area. Keep the cross product unit-typed and avoid relying
+		// on a constexpr floating-point std::abs in the host standard library.
 		const auto triangleArea = [](const CartesianTuple& a, const CartesianTuple& b, const CartesianTuple& c) {
 			const auto abx = b.x() - a.x(), aby = b.y() - a.y();
 			const auto acx = c.x() - a.x(), acy = c.y() - a.y();
-			return units::abs(abx * acy - acx * aby) / 2.0;
+			const auto cross = abx * acy - acx * aby;
+			return cross < 0.0_m2 ? -cross : cross;
 		};
 
 		std::vector<CartesianTuple> kept = polygon;

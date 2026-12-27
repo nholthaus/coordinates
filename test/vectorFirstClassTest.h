@@ -39,6 +39,7 @@
 
 #include <gtest/gtest.h>
 
+#include "bodyFrame.h"
 #include "gtest_units.h"
 #include "vector.h"
 #include "vector3.h"
@@ -69,6 +70,12 @@ inline namespace coordinates
 		static consteval bool rejectsArithmetic()
 		{
 			return !requires(L l, R r) { l + r; } && !requires(L l, R r) { l - r; } && !requires(L l, R r) { l += r; } && !requires(L l, R r) { l -= r; };
+		}
+
+		template<class L, class R>
+		static consteval bool rejectsProducts()
+		{
+			return !requires(L l, R r) { l.dot(r); } && !requires(L l, R r) { l.cross(r); };
 		}
 
 		// Every pair in this list is a different physical dimension. Check both directions.
@@ -314,6 +321,144 @@ inline namespace coordinates
 		EXPECT_NEAR(0.5, ratio.components().y().raw(), 1.0e-8);
 	}
 
+	// A user-defined child with a local ancestor exercises the generic conversion graph.
+	struct LocalVectorFrame : BodyFrame<ENUFrame<datums::WGS84_G1674>, Offset<0.0_m, 0.0_m, 0.0_m>> {};
+	inline namespace traits
+	{
+		template<>
+		inline constexpr bool is_local_frame<LocalVectorFrame> = true;
+	}
+
+	TEST_F(VectorFirstClassTest, customFrameAtADifferentAnchor)
+	{
+		const PositionGeodetic<Wgs> a(0.0_deg, 0.0_deg, 0.0_m);
+		const PositionGeodetic<Wgs> b(0.0_deg, 90.0_deg, 0.0_m);
+		const Vector<LocalVectorFrame> east(1.0_m, 0.0_m, 0.0_m, b);
+		VecENU local(0.0_m, 0.0_m, 0.0_m, a);
+		local = east;
+		EXPECT_UNITS_NEAR(-1.0_m, local.components().z(), 1.0e-8_m);
+		Vector<LocalVectorFrame, centimeters<>> other(0.0_cm, 0.0_cm, 0.0_cm, a);
+		other = east;
+		EXPECT_UNITS_NEAR(-100.0_cm, other.components().z(), 1.0e-6_cm);
+	}
+
+	TEST_F(VectorFirstClassTest, preserveAnchorThroughEcef)
+	{
+		const PositionGeodetic<Wgs> origin(30.0_deg, 90.0_deg, 12.0_m);
+		const VecENU                east(1.0_m, 0.0_m, 0.0_m, origin, 2025.0_yr);
+		const VecECEF               world(east);
+		const VecNED                back(world);
+		EXPECT_EQ(east.frameData(), world.frameData());
+		EXPECT_EQ(east.frameData(), back.frameData());
+		EXPECT_UNITS_NEAR(-1.0_m, world.components().x(), 1.0e-15_m);
+		EXPECT_UNITS_NEAR(1.0_m, back.components().y(), 1.0e-15_m);
+	}
+
+	TEST_F(VectorFirstClassTest, sameHorizontalDatumOnlyChangesBasis)
+	{
+		// A full datum and its horizontal component share axes. Changing the destination
+		// date does not propagate a free vector via an unrelated reference frame.
+		using Local = Vector<ENUFrame<datums::NAD83>>;
+		using Earth = Vector<ECEFFrame<horizontalDatums::NAD83>>;
+		Local east(1.0_m, 0.0_m, 0.0_m);
+		east.setFrameData(FrameData(SphericalTuple(43.0_deg, 90.0_deg, 120.0_m), 2010.0_yr));
+		Earth world;
+		world.setFrameData(FrameData(2030.0_yr));
+		world = east;
+		EXPECT_UNITS_EQ(2030.0_yr, world.date());
+		EXPECT_UNITS_NEAR(-1.0_m, world.components().x(), 1.0e-15_m);
+		EXPECT_UNITS_NEAR(0.0_m, world.components().y(), 1.0e-15_m);
+		EXPECT_UNITS_NEAR(0.0_m, world.components().z(), 1.0e-15_m);
+	}
+
+	TEST_F(VectorFirstClassTest, subNanometreDisplacement)
+	{
+		// Below one double spacing at the Earth's surface. Adding an origin would erase it.
+		const PositionGeodetic<Wgs> origin(0.0_deg, 0.0_deg, 0.0_m);
+		const meters<>               tiny(0x1p-34);
+		const VecENU                 up(0.0_m, 0.0_m, tiny, origin);
+		const VecECEF                world(up);
+		EXPECT_EQ(tiny.raw(), world.components().x().raw());
+
+		VecNED local(0.0_m, 0.0_m, 0.0_m, origin);
+		local = world;
+		EXPECT_EQ(-tiny.raw(), local.components().z().raw());
+
+		const VectorENU<Wgs>  legacy(0.0_m, 0.0_m, tiny, origin);
+		const VectorECEF<Wgs> ecef(legacy);
+		EXPECT_EQ(tiny.raw(), ecef.x().raw());
+		EXPECT_EQ(-tiny.raw(), VectorNED<Wgs>(ecef).down().raw());
+	}
+
+	TEST_F(VectorFirstClassTest, verticalDatumCannotTranslateAFreeVector)
+	{
+		struct RaisedGeoid
+		{
+			using reference_ellipsoid = ellipsoids::WGS84;
+			static meters<> undulation(degrees<>, degrees<>) { return 32.0_m; }
+		};
+		using Raised = Datum<WgsHoriz, RaisedGeoid>;
+		const PositionGeodetic<Raised> origin(41.0_deg, -88.0_deg, 0.0_m);
+		const VectorENU<Raised>        enu(0.0_m, 0.0_m, 0.0_m, origin);
+		const VectorNED<Raised>        ned(0.0_m, 0.0_m, 0.0_m, origin);
+		VectorECEF<Raised>             ecef;
+		ecef.setFrameData(enu.frameData());
+		const auto checkZero = [](const auto& v)
+		{
+			const auto [x, y, z] = v.vector();
+			EXPECT_EQ(0.0, x.raw());
+			EXPECT_EQ(0.0, y.raw());
+			EXPECT_EQ(0.0, z.raw());
+		};
+		checkZero(VectorECEF<Raised>(enu));
+		checkZero(VectorECEF<Raised>(ned));
+		checkZero(VectorENU<Raised>(ecef));
+		checkZero(VectorNED<Raised>(ecef));
+	}
+
+	TEST_F(VectorFirstClassTest, localArithmeticRequiresMatchingFrames)
+	{
+		// These east vectors are perpendicular in ECEF.
+		const PositionGeodetic<Wgs> a(0.0_deg, 0.0_deg, 0.0_m);
+		const PositionGeodetic<Wgs> b(0.0_deg, 90.0_deg, 0.0_m);
+		VecENU                      here(1.0_m, 0.0_m, 0.0_m, a);
+		const VecENU                there(1.0_m, 0.0_m, 0.0_m, b);
+		EXPECT_THROW((void)(here + there), std::logic_error);
+		EXPECT_THROW((void)(here - there), std::logic_error);
+		EXPECT_THROW((void)here.dot(there), std::logic_error);
+		EXPECT_THROW((void)here.cross(there), std::logic_error);
+		EXPECT_THROW(here += there, std::logic_error);
+		EXPECT_EQ(1.0, here.components().x().raw());
+		EXPECT_THROW(here -= there, std::logic_error);
+		EXPECT_EQ(1.0, here.components().x().raw());
+
+		const VecENU later(1.0_m, 0.0_m, 0.0_m, a, here.date() + years<>(1));
+		EXPECT_THROW(here += later, std::logic_error);
+		EXPECT_EQ(2.0, (here + here).components().x().raw());
+	}
+
+	TEST_F(VectorFirstClassTest, productsPreserveDimensions)
+	{
+		using Force = Vector<VecECEF::reference_frame, units::force::newtons<>>;
+		using Speed = Vector<VecECEF::reference_frame, units::velocity::kilometers_per_hour<>>;
+		constexpr Force   force(0.0_N, 4.0_N, 0.0_N);
+		constexpr Speed   speed(0.0_kph, 36.0_kph, 0.0_kph);
+		constexpr VecECEF arm(2.0_m, 0.0_m, 0.0_m);
+		static_assert(units::power::watts<>(force.dot(speed)).raw() == 40.0);
+		static_assert(units::energy::joules<>(arm.cross(force).components().z()).raw() == 8.0);
+		static_assert(units::energy::joules<>(force.cross(arm).components().z()).raw() == -8.0);
+		EXPECT_EQ(arm.frameData(), arm.cross(force).frameData());
+
+		using Celsius = Vector<VecECEF::reference_frame, units::temperature::celsius<>>;
+		static_assert(rejectsProducts<VecECEF, Celsius>() && rejectsProducts<Celsius, VecECEF>());
+		static_assert(rejectsProducts<VecECEF, VecENU>());
+
+		const VectorECEF<Wgs>                                 legacy(1.0_m, 2.0_m, 3.0_m);
+		const Vector<VecECEF::reference_frame, centimeters<>> x(100.0_cm, 0.0_cm, 0.0_cm);
+		EXPECT_EQ(10000.0, x.dot(legacy).raw());
+		EXPECT_EQ(-30000.0, x.cross(legacy).components().y().raw());
+	}
+
 	TEST_F(VectorFirstClassTest, enuToEcefRotationOnly)
 	{
 		// East unit vector at origin (lat=34, lon=-118): in ECEF this is (-sin lon, cos lon, 0).
@@ -321,10 +466,8 @@ inline namespace coordinates
 		VecENU                enuEast(1.0_m, 0.0_m, 0.0_m, origin);
 		VecECEF               ecef(enuEast);
 
-		// The tip-minus-origin realization rotates through the ellipsoidal geodetic<->ECEF transform, so a
-		// 1 m local offset maps to an ECEF chord that differs from unit length by the local curvature over
-		// that metre (~1e-10). The tolerance reflects that geometry, not a translation leak.
-		EXPECT_UNITS_NEAR(1.0_m, ecef.magnitude(), 1.0e-8_m);
+		// An orthogonal change of basis preserves the norm to rounding error.
+		EXPECT_UNITS_NEAR(1.0_m, ecef.magnitude(), 1.0e-15_m);
 
 		// East axis in ECEF: (-sin(-118), cos(-118), 0).
 		const double lon = -118.0 * 3.14159265358979323846 / 180.0;

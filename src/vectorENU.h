@@ -157,31 +157,16 @@ inline namespace coordinates
 		    , m_up(0)
 		    , m_frameData(ecef.frameData())
 		{
-			const FrameData               fd = ecef.frameData();
-			const PositionGeodetic<Datum> origin(fd.origin, fd.date);
-
-			PositionECEF<Datum, meters> eOrg(origin);
-			PositionECEF<Datum, meters> eTip(eOrg.x() + ecef.x(), eOrg.y() + ecef.y(), eOrg.z() + ecef.z());
-			eTip.setFrameData(eOrg.frameData());
-
-			PositionENU<Datum, meters> pTip;
-			pTip.setFrameData(FrameData(origin.point(), fd.date));
-			coordinates::convert(eTip, pTip);
-
-			PositionENU<Datum, meters> pOrg(0.0_m, 0.0_m, 0.0_m, origin, fd.date);
-
-			m_east  = pTip.east() - pOrg.east();
-			m_north = pTip.north() - pOrg.north();
-			m_up    = pTip.up() - pOrg.up();
+			setVector(reference_frame::rotateFromECEF(ecef.vector(), m_frameData));
 		}
 
-		/**
-		 * @brief		Implicit conversion constructor from a VectorNED.
-		 * @details		Uses ECEF as the least-common-ancestor frame for conversion.
-		 */
+		/// An ENU/NED change at a shared anchor only swaps the horizontal axes and reverses Up.
 		template<template<class> class NEDUnits>
 		constexpr VectorENU(const VectorNED<Datum, NEDUnits, T>& ned)
-		    : VectorENU(VectorECEF<Datum, meters, T>(ned))
+		    : m_east(ned.east())
+		    , m_north(ned.north())
+		    , m_up(-ned.down())
+		    , m_frameData(ned.frameData())
 		{
 		}
 

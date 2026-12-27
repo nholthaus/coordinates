@@ -256,6 +256,9 @@ TEST(BodyFrameConvert, FromBaseFrameUndoesOffsetThenRotation)
 	// Inverse of the CombinedRotateThenOffset case: parent (100,201,300) -> body (1,0,0).
 	bfExpectVecNear(Body::convertFromBaseFrame(CartesianTuple(100.0_m, 201.0_m, 300.0_m), FrameData{}), 1.0, 0.0, 0.0, 1e-12);
 	bfExpectVecNear(Body::convertFromBaseFrame(CartesianTuple(100.0_m, 200.0_m, 300.0_m), FrameData{}), 0.0, 0.0, 0.0, 1e-12);
+	// At +90 degrees yaw, (x, y, z) in body axes maps to (-y, x, z) before translation.
+	bfExpectVecNear(Body::convertFromBaseFrame(CartesianTuple(103.0_m, 198.0_m, 305.0_m), FrameData{}), -2.0, -3.0, 5.0, 1e-12);
+	bfExpectVecNear(Body::convertToBaseFrame(CartesianTuple(-2.0_m, -3.0_m, 5.0_m), FrameData{}), 103.0, 198.0, 305.0, 1e-12);
 }
 
 TEST(BodyFrameConvert, SingleLevelRoundTripManyTransforms)
@@ -569,43 +572,25 @@ TEST(PoseCompose, CameraOnWingtipEqualsNestedBodyFrames)
 //	CONSTEXPR PROOFS
 //======================================================
 
-// `FrameData` is not a literal type (it has no constexpr constructor), so `convertToBaseFrame`, which
-// takes a `const FrameData&`, cannot itself be invoked inside a constant expression. The body-frame
-// transform, however, IS fully constexpr: `Transform::rotation()`, `Quaternion::rotate`, and
-// `Transform::offset()` are the exact computation the conversion performs. These static_asserts prove
-// that computation is compile-time evaluable; the runtime `BodyFrameConvert`/`BodyFrameNested` suites
-// prove `convertToBaseFrame` itself produces the same numbers.
-
-//------------------------------------------------------------------------------------------------------------------
-/// @brief		Constant-evaluable stand-in for `BodyFrame::convertToBaseFrame` (rotate then offset).
-/// @tparam		Transform	the `BodyTransform` policy to apply.
-/// @param[in]	point		the body-local point.
-/// @return		the point expressed in the parent frame.
-//------------------------------------------------------------------------------------------------------------------
-template<class Transform>
-static constexpr CartesianTuple bfToParent(const CartesianTuple& point) noexcept
-{
-	const CartesianTuple rotated = Transform::rotation().rotate(point);
-	const CartesianTuple offset  = Transform::offset();
-	return CartesianTuple(std::get<0>(rotated) + std::get<0>(offset),
-	                      std::get<1>(rotated) + std::get<1>(offset),
-	                      std::get<2>(rotated) + std::get<2>(offset));
-}
-
 TEST(BodyFrameConstexpr, TransformMathEvaluatesAtCompileTime)
 {
-	using Transform = BodyTransform<100.0_m, 200.0_m, 300.0_m, 90.0_deg, 0.0_deg, 0.0_deg>;
+	using Body = BodyFrame<LocalNED, BodyTransform<100.0_m, 200.0_m, 300.0_m, 90.0_deg, 0.0_deg, 0.0_deg>>;
 
 	// Single-level rotate-then-offset, evaluated entirely at compile time.
-	constexpr CartesianTuple toParent = bfToParent<Transform>(CartesianTuple(1.0_m, 0.0_m, 0.0_m));
+	constexpr CartesianTuple toParent = Body::convertToBaseFrame(CartesianTuple(1.0_m, 0.0_m, 0.0_m), FrameData{});
 	static_assert(bfApprox(std::get<0>(toParent).to<double>(), 100.0, 1e-9), "constexpr body->parent X");
 	static_assert(bfApprox(std::get<1>(toParent).to<double>(), 201.0, 1e-9), "constexpr body->parent Y");
 	static_assert(bfApprox(std::get<2>(toParent).to<double>(), 300.0, 1e-9), "constexpr body->parent Z");
 
+	constexpr CartesianTuple toBody = Body::convertFromBaseFrame(CartesianTuple(103.0_m, 198.0_m, 305.0_m), FrameData{});
+	static_assert(bfApprox(toBody.x().value(), -2.0, 1e-12));
+	static_assert(bfApprox(toBody.y().value(), -3.0, 1e-12));
+	static_assert(bfApprox(toBody.z().value(), 5.0, 1e-12));
+
 	// A nested (camera -> wingtip -> plane body) chain, at compile time.
 	constexpr CartesianTuple pCam(10.0_m, 0.0_m, 0.0_m);
-	constexpr CartesianTuple pWing = bfToParent<Attitude<180.0_deg, 0.0_deg, 0.0_deg>>(pCam);
-	constexpr CartesianTuple pBody = bfToParent<Offset<0.5_m, 3.2_m, -0.1_m>>(pWing);
+	constexpr CartesianTuple pWing = CameraAft::convertToBaseFrame(pCam, FrameData{});
+	constexpr CartesianTuple pBody = Wingtip::convertToBaseFrame(pWing, FrameData{});
 	static_assert(bfApprox(std::get<0>(pBody).to<double>(), -9.5, 1e-9), "constexpr nested X");
 	static_assert(bfApprox(std::get<1>(pBody).to<double>(), 3.2, 1e-9), "constexpr nested Y");
 	static_assert(bfApprox(std::get<2>(pBody).to<double>(), -0.1, 1e-9), "constexpr nested Z");

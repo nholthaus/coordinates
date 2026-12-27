@@ -138,11 +138,7 @@ inline namespace coordinates
 			template<class... Args>
 			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...) noexcept
 			{
-				const CartesianTuple rotated = Transform::rotation().rotate(point);
-				const CartesianTuple offset  = Transform::offset();
-				return base_tuple_type(std::get<0>(rotated) + std::get<0>(offset),
-				                       std::get<1>(rotated) + std::get<1>(offset),
-				                       std::get<2>(rotated) + std::get<2>(offset));
+				return Transform::rotation().rotate(point) + Transform::offset();
 			}
 
 			/**
@@ -156,10 +152,7 @@ inline namespace coordinates
 			template<class... Args>
 			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...) noexcept
 			{
-				const CartesianTuple offset = Transform::offset();
-				const CartesianTuple shifted(std::get<0>(point) - std::get<0>(offset),
-				                             std::get<1>(point) - std::get<1>(offset),
-				                             std::get<2>(point) - std::get<2>(offset));
+				const CartesianTuple shifted = CartesianTuple(point) - Transform::offset();
 				return Transform::rotation().conjugate().rotate(shifted);
 			}
 		};

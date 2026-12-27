@@ -78,24 +78,6 @@ inline namespace coordinates
 	/// @tparam	DistanceUnits	Units used to store each component internally. Defaults to meters.
 	/// @tparam	T		Underlying storage type. Defaults to double.
 	//  ----------------------------------------------------------------------------
-	// The horizontal datum an ECEF frame is keyed on, whether `Datum` is a full 3-D datum (take its
-	// horizontal component) or already a horizontal-only datum (use it directly). An ECEF vector is a purely
-	// horizontal-datum quantity, so it accepts either and reduces to the horizontal datum. A full datum also
-	// satisfies `is_horizontal_datum`, so the full-datum case is discriminated by `is_datum` (which a
-	// horizontal-only datum does NOT satisfy), and the primary template is the horizontal-only identity.
-	template<class Datum>
-	struct ecef_horizontal_datum
-	{
-		using type = Datum;
-	};
-	template<class Datum>
-	    requires(coordinates::traits::is_datum<Datum>)
-	struct ecef_horizontal_datum<Datum>
-	{
-		using type = typename datum_traits<Datum>::horizontal_datum;
-	};
-	template<class Datum>
-	using ecef_horizontal_datum_t = typename ecef_horizontal_datum<Datum>::type;
 
 	template<class Datum, template<class> class DistanceUnits = meters, typename T = double>
 	    requires(coordinates::traits::is_datum<Datum> || coordinates::traits::is_horizontal_datum<Datum>)
@@ -283,17 +265,7 @@ constexpr VectorECEF<Datum, DistanceUnits, T>::VectorECEF(const VectorENU<Datum,
     , m_z(0)
     , m_frameData(enu.frameData())
 {
-    // Build a tip point in the ENU frame, convert both tip and origin to ECEF, and subtract.
-    const FrameData fd = enu.frameData();
-    const PositionGeodetic<Datum> origin(fd.origin, fd.date);
-
-    const PositionENU<Datum, ENUUnits> pTip(enu.east(), enu.north(), enu.up(), origin, fd.date);
-    const PositionECEF<Datum, meters>  eTip(pTip);
-    const PositionECEF<Datum, meters>  eOrg(origin);
-
-    m_x = eTip.x() - eOrg.x();
-    m_y = eTip.y() - eOrg.y();
-    m_z = eTip.z() - eOrg.z();
+    setVector(VectorENU<Datum, ENUUnits, T>::reference_frame::rotateToECEF(enu.vector(), m_frameData));
 }
 
 template<class Datum,
@@ -307,16 +279,7 @@ constexpr VectorECEF<Datum, DistanceUnits, T>::VectorECEF(const VectorNED<Datum,
     , m_z(0)
     , m_frameData(ned.frameData())
 {
-    const FrameData fd = ned.frameData();
-    const PositionGeodetic<Datum> origin(fd.origin, fd.date);
-
-    const PositionNED<Datum, NEDUnits> pTip(ned.north(), ned.east(), ned.down(), origin, fd.date);
-    const PositionECEF<Datum, meters>  eTip(pTip);
-    const PositionECEF<Datum, meters>  eOrg(origin);
-
-    m_x = eTip.x() - eOrg.x();
-    m_y = eTip.y() - eOrg.y();
-    m_z = eTip.z() - eOrg.z();
+    setVector(VectorNED<Datum, NEDUnits, T>::reference_frame::rotateToECEF(ned.vector(), m_frameData));
 }
 
 // An ECEF point: a point whose reference frame is a base (root) ECEF frame. Constrained structurally so the

@@ -34,6 +34,7 @@
 //	INCLUDES
 //------------------------
 
+#include <cmath>
 #include <initializer_list>
 #include <stdexcept>
 #include <type_traits>
@@ -531,6 +532,20 @@ TEST_F(PositionAERTest, implicitConversionAssignment_fromAER)
 	EXPECT_EQ(Boston.point(), aer3.frameData().origin);
 	EXPECT_UNITS_EQ(2005_yr, aer3.frameData().date);
 }
+
+	TEST_F(PositionAERTest, oneUlpOffsetIsNotTheObserver)
+	{
+		// One representable step in ECEF is smaller than the approximate equality band
+		// around this X coordinate. An exact-origin shortcut must preserve the offset.
+		ECEF target = Boston_ecef;
+		target.setX(meters<>(std::nextafter(Boston_ecef.x().raw(), 0.0)));
+		const AER self(Boston_ecef, Boston);
+		const AER offset(target, Boston);
+		EXPECT_EQ(0.0, std::get<2>(self.point()).raw());
+		EXPECT_GT(std::get<2>(offset.point()).raw(), 0.0);
+		EXPECT_FALSE(Boston_ecef.isSame(target));
+		EXPECT_TRUE(Boston_ecef.isSame(target, 1.0_nm));
+	}
 
 	TEST_F(PositionAERTest, isSame)
 	{

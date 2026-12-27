@@ -32,9 +32,9 @@
 // `Vector3<Unit>` (the algebra + optional Eigen interop) with a frame tag and the frame data (the
 // origin a local/tangent frame is anchored to, and the observation date). It satisfies the `is_vector`
 // concept and converts between frames by ROTATION ONLY: a free vector has no position, so a frame change
-// rotates its components but never translates them. The rotation is realized by converting the vector's tip
-// and its origin as points through the position conversion graph and subtracting -- the translation cancels,
-// leaving pure rotation, and the proven position machinery is reused rather than duplicated.
+// rotates its components but never translates them. Local and Earth-fixed axes on the same horizontal datum
+// use the rotation directly, without propagating a vector between dates. Other frame paths use
+// the difference of two transformed points.
 //
 //--------------------------------------------------------------------------------------------------
 
@@ -67,17 +67,89 @@ inline namespace coordinates
 			template<class V>
 			using vector_unit_t = std::tuple_element_t<0, typename vector_traits<V>::tuple_type>;
 
-			// A rotation mixes the axes. It needs three like quantities and a destination that can
-			// represent fractional components. Copying an identical Vector uses its ordinary copy operations.
+			// A component must represent a difference on a linear scale. Offset units are points.
 			template<class V, class Unit>
-			concept convertible_vector = is_vector<V> && units::UnitType<vector_unit_t<V>> &&
-			                             std::same_as<vector_unit_t<V>, std::tuple_element_t<1, typename vector_traits<V>::tuple_type>> &&
-			                             std::same_as<vector_unit_t<V>, std::tuple_element_t<2, typename vector_traits<V>::tuple_type>> &&
-			                             units::same_dimension<vector_unit_t<V>, Unit> && std::floating_point<typename Unit::underlying_type> &&
-			                             units::traits::has_linear_scale_v<vector_unit_t<V>, Unit> && !units::traits::is_affine_unit_v<vector_unit_t<V>> &&
-			                             !units::traits::is_affine_unit_v<Unit>;
+			concept linear_vector = is_vector<V> && units::UnitType<vector_unit_t<V>> &&
+			                        std::same_as<vector_unit_t<V>, std::tuple_element_t<1, typename vector_traits<V>::tuple_type>> &&
+			                        std::same_as<vector_unit_t<V>, std::tuple_element_t<2, typename vector_traits<V>::tuple_type>> &&
+			                        units::traits::has_linear_scale_v<vector_unit_t<V>, Unit> && !units::traits::is_affine_unit_v<vector_unit_t<V>> &&
+			                        !units::traits::is_affine_unit_v<Unit>;
+
+			// A rotation can produce fractional components even from integral inputs.
+			template<class V, class Unit>
+			concept convertible_vector = linear_vector<V, Unit> && units::same_dimension<vector_unit_t<V>, Unit> &&
+			                             std::floating_point<typename Unit::underlying_type>;
+
+			template<class Frame>
+			using axes_datum_t = typename frame_traits<Frame>::datum_type;
+
+			template<class Frame>
+			concept earth_axes = std::same_as<Frame, ECEFFrame<axes_datum_t<Frame>>> ||
+			                     std::same_as<Frame, ENUFrame<axes_datum_t<Frame>>> ||
+			                     std::same_as<Frame, NEDFrame<axes_datum_t<Frame>>>;
+
+			template<class From, class To>
+			concept common_earth_axes = earth_axes<From> && earth_axes<To> &&
+			    std::same_as<ecef_horizontal_datum_t<axes_datum_t<From>>, ecef_horizontal_datum_t<axes_datum_t<To>>>;
+
+			// Height changes the position of a tangent plane, never the orientation of its axes.
+			[[nodiscard]] constexpr bool sameAxes(const FrameData& a, const FrameData& b)
+			{
+				return std::get<0>(a.origin).raw() == std::get<0>(b.origin).raw() &&
+				       std::get<1>(a.origin).raw() == std::get<1>(b.origin).raw();
+			}
 		}    // namespace detail
 	}    // namespace traits
+
+	namespace dispatchers
+	{
+		// Distinguish free vectors from points before introducing a large Earth-radius translation.
+		template<class From, class To>
+		[[nodiscard]] CartesianTuple rotateVector(const CartesianTuple& v, const FrameData& from, const FrameData& to)
+		{
+			if constexpr (traits::detail::common_earth_axes<From, To>)
+			{
+				if constexpr (traits::is_local_frame<From> && traits::is_local_frame<To>)
+				{
+					if (traits::detail::sameAxes(from, to))
+					{
+						using Datum = typename From::datum_type;
+						if constexpr (std::same_as<From, NEDFrame<Datum>> == std::same_as<To, NEDFrame<typename To::datum_type>>)
+							return v;
+						else
+							return NEDFrame<Datum>::convertToBaseFrame(v, from);
+					}
+					return To::rotateFromECEF(From::rotateToECEF(v, from), to);
+				}
+				else if constexpr (traits::is_local_frame<From>)
+					return From::rotateToECEF(v, from);
+				else if constexpr (traits::is_local_frame<To>)
+					return To::rotateFromECEF(v, to);
+				else
+					return v;
+			}
+			else
+			{
+				// The graph owns inter-datum transformations, epochs and custom frame policies.
+				const auto transform = [&](const CartesianTuple& point)
+				{
+					if constexpr (traits::is_local_frame<From> && traits::is_local_frame<To>)
+					{
+						// A shared local ancestor is only common at the same anchor.
+						if (from.origin != to.origin)
+						{
+							using Earth = ECEFFrame<traits::detail::axes_datum_t<To>>;
+							const FrameData earth(to.date);
+							const auto      ecef = convert<From, Earth>(point, from, earth);
+							return convert<Earth, To>(ecef, earth, to);
+						}
+					}
+					return convert<From, To>(point, from, to);
+				};
+				return transform(v) - transform(CartesianTuple{});
+			}
+		}
+	}    // namespace dispatchers
 
 	//	----------------------------------------------------------------------------
 	//	CLASS		Vector
@@ -85,8 +157,7 @@ inline namespace coordinates
 	///	@brief		A directed quantity expressed in a coordinate frame: the frame-tagged geometric vector.
 	///	@details	Composes `Vector3<Unit>` (the unit-typed algebra + opt-in Eigen interop) with a frame
 	///				tag and frame data (origin + date). It is a FREE vector: a frame change rotates its
-	///				components but never translates them, realized by converting the tip and origin as points
-	///				and subtracting. Satisfies the `is_vector` concept and interoperates with the frame graph.
+	///				components but never translates them. Satisfies the `is_vector` concept and interoperates with the frame graph.
 	///	@tparam		Frame	the frame of reference the vector is expressed in.
 	///	@tparam		Unit	the component quantity type (defaults to `meters<>`).
 	//  ----------------------------------------------------------------------------
@@ -140,15 +211,17 @@ inline namespace coordinates
 		{
 		}
 
-		/// A change of units or local axes on the same datum keeps the source anchor and date.
+		/// Preserve the anchor and date through changes of units or axes on one horizontal datum.
+		/// This also keeps the local origin available on a round trip through ECEF.
 		template<class V>
 		    requires(!std::same_as<V, Vector> && traits::detail::convertible_vector<V, Unit>)
 		constexpr Vector(const V& other)
 		    : Vector()
 		{
 			using SourceFrame = typename traits::vector_traits<V>::reference_frame;
-			if constexpr (std::same_as<SourceFrame, Frame> || (traits::is_local_frame<Frame> && traits::is_local_frame<SourceFrame> &&
-			                                                   std::same_as<typename traits::frame_traits<SourceFrame>::datum_type, datum_type>) )
+			if constexpr (std::same_as<SourceFrame, Frame> || traits::detail::common_earth_axes<SourceFrame, Frame> ||
+			              (traits::is_local_frame<SourceFrame> && traits::is_local_frame<Frame> &&
+			               std::same_as<traits::detail::axes_datum_t<SourceFrame>, datum_type>))
 				m_frameData = other.frameData();
 			*this = other;
 		}
@@ -157,9 +230,7 @@ inline namespace coordinates
 		//		FRAME CONVERSION (rotation only)
 		//////////////////////////////////////////////////////////////////////////
 
-		/// Rotate any other frame's vector into this frame. A free vector carries no position, so the source's
-		/// tip and origin are converted as points into this frame and subtracted: the translation cancels and
-		/// only the inter-frame rotation remains. This coordinate's own origin/date are preserved.
+		/// Express the source vector in this frame, preserving the destination anchor and observation date.
 		template<class V>
 		    requires(!std::same_as<V, Vector> && traits::detail::convertible_vector<V, Unit>)
 		constexpr Vector& operator=(const V& other)
@@ -168,7 +239,7 @@ inline namespace coordinates
 			const auto v      = other.vector();
 			if constexpr (std::same_as<SourceFrame, Frame>)
 			{
-				if (!traits::is_local_frame<Frame> || other.frameData().origin == m_frameData.origin)
+				if (sameBasis(other.frameData()))
 				{
 					m_vector = storage_type(std::get<0>(v), std::get<1>(v), std::get<2>(v));
 					return *this;
@@ -177,26 +248,11 @@ inline namespace coordinates
 
 			// Keep the source scale through the metre proxy. Restoring the source unit lets ordinary
 			// quantity conversion apply the scale exactly once, after rotation.
-			using Source         = units::traits::replace_underlying_t<traits::detail::vector_unit_t<V>, double>;
-			using meters         = units::length::meters<>;
-			const auto transform = [&](const CartesianTuple& point)
-			{
-				if constexpr (traits::is_local_frame<SourceFrame> && traits::is_local_frame<Frame>)
-				{
-					// At different origins even an ENU/NED pair needs a change of basis through ECEF.
-					if (other.frameData().origin != m_frameData.origin)
-					{
-						using Earth = coordinateFrames::ECEFFrame<datum_type>;
-						const FrameData earthData(m_frameData.date);
-						const auto      ecef = convert<SourceFrame, Earth>(point, other.frameData(), earthData);
-						return convert<Earth, Frame>(ecef, earthData, m_frameData);
-					}
-				}
-				return convert<SourceFrame, Frame>(point, other.frameData(), m_frameData);
-			};
-			const CartesianTuple tip(meters(std::get<0>(v).raw()), meters(std::get<1>(v).raw()), meters(std::get<2>(v).raw()));
-			const auto           rotated = transform(tip) - transform(CartesianTuple{});
-			m_vector                     = storage_type(Source(rotated.x().raw()), Source(rotated.y().raw()), Source(rotated.z().raw()));
+			using Source = units::traits::replace_underlying_t<traits::detail::vector_unit_t<V>, double>;
+			using meters = units::length::meters<>;
+			const CartesianTuple components(meters(std::get<0>(v).raw()), meters(std::get<1>(v).raw()), meters(std::get<2>(v).raw()));
+			const auto rotated = dispatchers::rotateVector<SourceFrame, Frame>(components, other.frameData(), m_frameData);
+			m_vector           = storage_type(Source(rotated.x().raw()), Source(rotated.y().raw()), Source(rotated.z().raw()));
 			return *this;
 		}
 
@@ -225,29 +281,33 @@ inline namespace coordinates
 		[[nodiscard]] constexpr typename storage_type::scalar_type magnitudeSquared() const { return m_vector.magnitudeSquared(); }
 		[[nodiscard]] constexpr bool                        isNull() const { return m_vector.isNull(); }
 
-		/// Dot product with a same-frame vector (an area-dimensioned scalar).
+		/// Both products carry the product dimension of the operands.
 		template<class V>
-		    requires(traits::is_vector<V> && std::same_as<typename traits::point_traits<V>::reference_frame, Frame>)
-		[[nodiscard]] constexpr auto dot(const V& other) const { return m_vector.dot(storage_type(other.vector())); }
-
-		/// Cross product with a same-frame vector (an area-dimensioned same-frame vector).
-		template<class V>
-		    requires(traits::is_vector<V> && std::same_as<typename traits::point_traits<V>::reference_frame, Frame>)
-		[[nodiscard]] constexpr Vector<Frame, typename storage_type::scalar_type> cross(const V& other) const
+		    requires(traits::detail::linear_vector<V, Unit> && std::same_as<typename traits::vector_traits<V>::reference_frame, Frame>)
+		[[nodiscard]] constexpr auto dot(const V& other) const
 		{
-			const auto c = m_vector.cross(storage_type(other.vector()));
-			Vector<Frame, typename storage_type::scalar_type> result(c.x(), c.y(), c.z());
+			return m_vector.dot(productOperand(other));
+		}
+
+		template<class V>
+		    requires(traits::detail::linear_vector<V, Unit> && std::same_as<typename traits::vector_traits<V>::reference_frame, Frame>)
+		[[nodiscard]] constexpr auto cross(const V& other) const
+		{
+			const auto c = m_vector.cross(productOperand(other));
+			Vector<Frame, typename decltype(c)::unit_type> result(c.x(), c.y(), c.z());
 			result.setFrameData(m_frameData);
 			return result;
 		}
 
 		constexpr Vector& operator+=(const Vector& v)
 		{
+			requireCompatibleFrame(v);
 			m_vector += v.m_vector;
 			return *this;
 		}
 		constexpr Vector& operator-=(const Vector& v)
 		{
+			requireCompatibleFrame(v);
 			m_vector -= v.m_vector;
 			return *this;
 		}
@@ -269,6 +329,34 @@ inline namespace coordinates
 		friend std::ostream& operator<<(std::ostream& os, const Vector& v) { return os << v.m_vector; }
 
 	private:
+		[[nodiscard]] constexpr bool sameBasis(const FrameData& other) const
+		{
+			if constexpr (!traits::is_local_frame<Frame>)
+				return true;
+			else if constexpr (traits::detail::earth_axes<Frame>)
+				return traits::detail::sameAxes(other, m_frameData);
+			else
+				return other == m_frameData;
+		}
+
+		template<class V>
+		constexpr void requireCompatibleFrame(const V& other) const
+		{
+			if constexpr (traits::is_local_frame<Frame>)
+				requireSameFrameData(m_frameData, other.frameData(), "Vector frame mismatch");
+		}
+
+		template<class V>
+		[[nodiscard]] constexpr auto productOperand(const V& other) const
+		{
+			requireCompatibleFrame(other);
+			using Other = traits::detail::vector_unit_t<V>;
+			// Preserve the left operand's squared unit for like dimensions.
+			using Operand = std::conditional_t<units::same_dimension<Unit, Other>, storage_type, Vector3<Other>>;
+			const auto [x, y, z] = other.vector();
+			return Operand(x, y, z);
+		}
+
 		storage_type    m_vector;       ///< the frame-agnostic component algebra
 		frame_data_type m_frameData;    ///< origin (for a local frame) + observation date
 	};

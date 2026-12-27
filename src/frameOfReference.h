@@ -166,7 +166,7 @@ inline namespace coordinates
 	//	ASSERT HELPER
 	//----------------------------------
 
-	inline void requireSameFrameData(const FrameData& lhs, const FrameData& rhs, const char* message)
+	constexpr void requireSameFrameData(const FrameData& lhs, const FrameData& rhs, const char* message)
 	{
 		if (!(lhs == rhs))
 			throw std::logic_error(message);
@@ -175,6 +175,25 @@ inline namespace coordinates
 	//----------------------------------
 	//	COORDINATE FRAMES OF REFERENCE
 	//----------------------------------
+
+	// The horizontal datum an ECEF frame is keyed on, whether `Datum` is a full 3-D datum (take its
+	// horizontal component) or already a horizontal-only datum (use it directly). An ECEF vector is a purely
+	// horizontal-datum quantity, so it accepts either and reduces to the horizontal datum. A full datum also
+	// satisfies `is_horizontal_datum`, so the full-datum case is discriminated by `is_datum` (which a
+	// horizontal-only datum does NOT satisfy), and the primary template is the horizontal-only identity.
+	template<class Datum>
+	struct ecef_horizontal_datum
+	{
+		using type = Datum;
+	};
+	template<class Datum>
+	    requires(coordinates::traits::is_datum<Datum>)
+	struct ecef_horizontal_datum<Datum>
+	{
+		using type = typename datum_traits<Datum>::horizontal_datum;
+	};
+	template<class Datum>
+	using ecef_horizontal_datum_t = typename ecef_horizontal_datum<Datum>::type;
 
 	inline namespace coordinateFrames
 	{
@@ -376,54 +395,45 @@ inline namespace coordinates
 			using tuple_type      = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>::tuple_type;
 			using base_tuple_type = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>::base_frame_type::tuple_type;
 
+			/// A free vector changes basis without translating either endpoint.
+			/// https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
+			[[nodiscard]] static base_tuple_type rotateToECEF(const tuple_type& enu, const FrameData& f)
+			{
+				const auto [E, N, U] = enu;
+				const auto phi       = std::get<0>(f.origin);
+				const auto lambda    = std::get<1>(f.origin);
+				const auto radial    = U * cos(phi) - N * sin(phi);
+				return {-E * sin(lambda) + radial * cos(lambda),
+				         E * cos(lambda) + radial * sin(lambda),
+				         N * cos(phi) + U * sin(phi)};
+			}
+
+			/// Inverse rotation, the transpose of the ENU-to-ECEF basis.
+			[[nodiscard]] static tuple_type rotateFromECEF(const base_tuple_type& xyz, const FrameData& f)
+			{
+				const auto [X, Y, Z] = xyz;
+				const auto phi       = std::get<0>(f.origin);
+				const auto lambda    = std::get<1>(f.origin);
+				const auto radial    = X * cos(lambda) + Y * sin(lambda);
+				return {-X * sin(lambda) + Y * cos(lambda),
+				         Z * cos(phi) - radial * sin(phi),
+				         Z * sin(phi) + radial * cos(phi)};
+			}
+
 			template<class... Args>
 			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
-
-				auto E = std::get<0>(point);
-				auto N = std::get<1>(point);
-				auto U = std::get<2>(point);
-
-				auto phi    = std::get<0>(f.origin);
-				auto lambda = std::get<1>(f.origin);
-
-				const CartesianTuple originECEF = Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin);
-				auto                 Xt         = std::get<0>(originECEF);
-				auto                 Yt         = std::get<1>(originECEF);
-				auto                 Zt         = std::get<2>(originECEF);
-
-				auto x = Xt + -E * sin(lambda) - N * sin(phi) * cos(lambda) + U * cos(phi) * cos(lambda);
-				auto y = Yt + E * cos(lambda) - N * sin(phi) * sin(lambda) + U * cos(phi) * sin(lambda);
-				auto z = Zt + N * cos(phi) + U * sin(phi);
-
-				return CartesianTuple(x, y, z);
+				return Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin) + rotateToECEF(point, f);
 			}
 
 			template<class... Args>
 			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
-
-				auto X = std::get<0>(point);
-				auto Y = std::get<1>(point);
-				auto Z = std::get<2>(point);
-
-				auto phi    = std::get<0>(f.origin);
-				auto lambda = std::get<1>(f.origin);
-
-				CartesianTuple originECEF = Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin);
-				auto           Xt         = std::get<0>(originECEF);
-				auto           Yt         = std::get<1>(originECEF);
-				auto           Zt         = std::get<2>(originECEF);
-
-				auto E = -(X - Xt) * sin(lambda) + (Y - Yt) * cos(lambda);
-				auto N = -(X - Xt) * sin(phi) * cos(lambda) - (Y - Yt) * sin(phi) * sin(lambda) + (Z - Zt) * cos(phi);
-				auto U = (X - Xt) * cos(phi) * cos(lambda) + (Y - Yt) * cos(phi) * sin(lambda) + (Z - Zt) * sin(phi);
-
-				return CartesianTuple(E, N, U);
+				const auto origin = Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin);
+				// Compare stored components before a fused multiply-subtract can retain a residual.
+				if (point.x().raw() == origin.x().raw() && point.y().raw() == origin.y().raw() && point.z().raw() == origin.z().raw())
+					return {};
+				return rotateFromECEF(point - origin, f);
 			}
 		};
 
@@ -461,6 +471,16 @@ inline namespace coordinates
 				auto U = std::get<2>(point);
 
 				return CartesianTuple(N, E, -U);
+			}
+
+			[[nodiscard]] static CartesianTuple rotateToECEF(const tuple_type& ned, const FrameData& f)
+			{
+				return ENUFrame<HorizontalDatum>::rotateToECEF(convertToBaseFrame(ned, f), f);
+			}
+
+			[[nodiscard]] static tuple_type rotateFromECEF(const CartesianTuple& xyz, const FrameData& f)
+			{
+				return convertFromBaseFrame(ENUFrame<HorizontalDatum>::rotateFromECEF(xyz, f), f);
 			}
 		};
 

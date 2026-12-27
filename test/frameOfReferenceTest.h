@@ -543,7 +543,9 @@ namespace
 		auto origin = std::tuple(42.459284_deg, -71.268002_deg, 50_m);
 		auto origin2 = std::tuple(42.459284_deg, -71.268002_deg, 50000_m);	// boston @ 50km
 
-		auto test1 = CartesianTuple(1513460.90425574_m, -4463118.57366578_m, 4283412.81104103_m);
+		// WGS84 at the origin above, evaluated independently with 18-place fixed-point
+		// arithmetic. Rounding each input to 8 decimal places can shift Up by over 5 nm.
+		auto test1 = CartesianTuple(1513460.9042557396_m, -4463118.573665777_m, 4283412.811041027_m);
 		auto test2 = CartesianTuple(-6161359.99808944_m, 1339960.38688495_m, 960697.380382177_m);
 		auto test3 = CartesianTuple(5027491.76199413_m, 1672214.28779206_m, -3540753.52360714_m);
 		auto test4 = CartesianTuple(4852527.699157_m, -315443.985333514_m, 4113401.13079431_m);
