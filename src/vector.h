@@ -45,6 +45,7 @@
 //	INCLUDES
 //------------------------
 
+#include <concepts>
 #include <ostream>
 #include <tuple>
 
@@ -58,6 +59,26 @@
 
 inline namespace coordinates
 {
+	inline namespace traits
+	{
+		namespace detail
+		{
+			// Legacy vectors expose metres through vector(), regardless of their internal storage unit.
+			template<class V>
+			using vector_unit_t = std::tuple_element_t<0, typename vector_traits<V>::tuple_type>;
+
+			// A rotation mixes the axes. It needs three like quantities and a destination that can
+			// represent fractional components. Copying an identical Vector uses its ordinary copy operations.
+			template<class V, class Unit>
+			concept convertible_vector = is_vector<V> && units::UnitType<vector_unit_t<V>> &&
+			                             std::same_as<vector_unit_t<V>, std::tuple_element_t<1, typename vector_traits<V>::tuple_type>> &&
+			                             std::same_as<vector_unit_t<V>, std::tuple_element_t<2, typename vector_traits<V>::tuple_type>> &&
+			                             units::same_dimension<vector_unit_t<V>, Unit> && std::floating_point<typename Unit::underlying_type> &&
+			                             units::traits::has_linear_scale_v<vector_unit_t<V>, Unit> && !units::traits::is_affine_unit_v<vector_unit_t<V>> &&
+			                             !units::traits::is_affine_unit_v<Unit>;
+		}    // namespace detail
+	}    // namespace traits
+
 	//	----------------------------------------------------------------------------
 	//	CLASS		Vector
 	//  ----------------------------------------------------------------------------
@@ -119,12 +140,16 @@ inline namespace coordinates
 		{
 		}
 
-		/// Converting constructor: rotate any other frame's vector into this frame.
+		/// A change of units or local axes on the same datum keeps the source anchor and date.
 		template<class V>
-		    requires(traits::is_vector<V> && !std::same_as<std::remove_cvref_t<V>, Vector>)
+		    requires(!std::same_as<V, Vector> && traits::detail::convertible_vector<V, Unit>)
 		constexpr Vector(const V& other)
 		    : Vector()
 		{
+			using SourceFrame = typename traits::vector_traits<V>::reference_frame;
+			if constexpr (std::same_as<SourceFrame, Frame> || (traits::is_local_frame<Frame> && traits::is_local_frame<SourceFrame> &&
+			                                                   std::same_as<typename traits::frame_traits<SourceFrame>::datum_type, datum_type>) )
+				m_frameData = other.frameData();
 			*this = other;
 		}
 
@@ -136,37 +161,42 @@ inline namespace coordinates
 		/// tip and origin are converted as points into this frame and subtracted: the translation cancels and
 		/// only the inter-frame rotation remains. This coordinate's own origin/date are preserved.
 		template<class V>
-		    requires(traits::is_vector<V> && !std::same_as<std::remove_cvref_t<V>, Vector>)
+		    requires(!std::same_as<V, Vector> && traits::detail::convertible_vector<V, Unit>)
 		constexpr Vector& operator=(const V& other)
 		{
-			using SourceFrame = typename traits::point_traits<V>::reference_frame;
-			using meters      = units::length::meters<>;
+			using SourceFrame = typename traits::vector_traits<V>::reference_frame;
+			const auto v      = other.vector();
+			if constexpr (std::same_as<SourceFrame, Frame>)
+			{
+				if (!traits::is_local_frame<Frame> || other.frameData().origin == m_frameData.origin)
+				{
+					m_vector = storage_type(std::get<0>(v), std::get<1>(v), std::get<2>(v));
+					return *this;
+				}
+			}
 
-			// The inter-frame transform of a POSITION is a rotation plus a translation; a rotation is
-			// dimensionless (a direction-cosine matrix), so it applies to a vector of ANY unit. Run the
-			// conversion in a length-typed (`meters`) proxy -- the unit the frame graph is defined in -- by
-			// carrying the source components' magnitudes as meters, then rewrap the rotated magnitudes back
-			// into this vector's `Unit`. The source's tip and origin are both converted so the translation
-			// applies to each endpoint and cancels in the difference, leaving pure rotation.
-			const auto v = other.vector();
-			Coordinate<SourceFrame, CartesianTuple> srcTip;
-			Coordinate<SourceFrame, CartesianTuple> srcOrg;
-			srcTip.setFrameData(other.frameData());
-			srcOrg.setFrameData(other.frameData());
-			srcTip.setPoint(meters(std::get<0>(v).value()), meters(std::get<1>(v).value()), meters(std::get<2>(v).value()));
-			srcOrg.setPoint(0.0_m, 0.0_m, 0.0_m);
-
-			Coordinate<Frame, CartesianTuple> dstTip;
-			Coordinate<Frame, CartesianTuple> dstOrg;
-			dstTip.setFrameData(m_frameData);
-			dstOrg.setFrameData(m_frameData);
-			convert(srcTip, dstTip);
-			convert(srcOrg, dstOrg);
-
-			const auto tip = dstTip.point();
-			const auto org = dstOrg.point();
-			m_vector       = storage_type(Unit((std::get<0>(tip) - std::get<0>(org)).value()), Unit((std::get<1>(tip) - std::get<1>(org)).value()),
-			                              Unit((std::get<2>(tip) - std::get<2>(org)).value()));
+			// Keep the source scale through the metre proxy. Restoring the source unit lets ordinary
+			// quantity conversion apply the scale exactly once, after rotation.
+			using Source         = units::traits::replace_underlying_t<traits::detail::vector_unit_t<V>, double>;
+			using meters         = units::length::meters<>;
+			const auto transform = [&](const CartesianTuple& point)
+			{
+				if constexpr (traits::is_local_frame<SourceFrame> && traits::is_local_frame<Frame>)
+				{
+					// At different origins even an ENU/NED pair needs a change of basis through ECEF.
+					if (other.frameData().origin != m_frameData.origin)
+					{
+						using Earth = coordinateFrames::ECEFFrame<datum_type>;
+						const FrameData earthData(m_frameData.date);
+						const auto      ecef = convert<SourceFrame, Earth>(point, other.frameData(), earthData);
+						return convert<Earth, Frame>(ecef, earthData, m_frameData);
+					}
+				}
+				return convert<SourceFrame, Frame>(point, other.frameData(), m_frameData);
+			};
+			const CartesianTuple tip(meters(std::get<0>(v).raw()), meters(std::get<1>(v).raw()), meters(std::get<2>(v).raw()));
+			const auto           rotated = transform(tip) - transform(CartesianTuple{});
+			m_vector                     = storage_type(Source(rotated.x().raw()), Source(rotated.y().raw()), Source(rotated.z().raw()));
 			return *this;
 		}
 

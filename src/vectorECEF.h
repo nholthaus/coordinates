@@ -40,6 +40,7 @@
 //------------------------
 
 #include <cassert>
+#include <concepts>
 #include <ostream>
 #include <stdexcept>
 #include <tuple>
@@ -358,11 +359,13 @@ constexpr EcefPoint operator-(EcefPoint lhs, const VectorECEF<VecDatum, VecUnits
 //  VECTOR ARITHMETIC (LCA = ECEF)
 //----------------------------------
 
-template<class VL, class VR>
-	requires(
-		requires(const VL& v) { typename VL::datum_type; v.vector(); v.frameData(); } &&
-		requires(const VR& v) { typename VR::datum_type; v.vector(); v.frameData(); } &&
-		std::is_same_v<typename VL::datum_type, typename VR::datum_type>)
+// Sharing a datum is insufficient. The operation actually constructs an ECEF displacement.
+template<class V>
+concept ecef_vector_operand = requires(const V& v) { typename V::datum_type; v.vector(); v.frameData(); } &&
+                              std::constructible_from<VectorECEF<typename V::datum_type>, const V&>;
+
+template<ecef_vector_operand VL, ecef_vector_operand VR>
+    requires std::same_as<typename VL::datum_type, typename VR::datum_type>
 constexpr VectorECEF<typename VL::datum_type> operator+(const VL& lhs, const VR& rhs)
 {
 	VectorECEF<typename VL::datum_type> l(lhs);
@@ -374,11 +377,8 @@ constexpr VectorECEF<typename VL::datum_type> operator+(const VL& lhs, const VR&
 	return l;
 }
 
-template<class VL, class VR>
-	requires(
-		requires(const VL& v) { typename VL::datum_type; v.vector(); v.frameData(); } &&
-		requires(const VR& v) { typename VR::datum_type; v.vector(); v.frameData(); } &&
-		std::is_same_v<typename VL::datum_type, typename VR::datum_type>)
+template<ecef_vector_operand VL, ecef_vector_operand VR>
+    requires std::same_as<typename VL::datum_type, typename VR::datum_type>
 constexpr VectorECEF<typename VL::datum_type> operator-(const VL& lhs, const VR& rhs)
 {
 	VectorECEF<typename VL::datum_type> l(lhs);
@@ -394,9 +394,8 @@ constexpr VectorECEF<typename VL::datum_type> operator-(const VL& lhs, const VR&
 //  POSITION + VECTOR (mixed frames -> LCA=ECEF)
 //----------------------------------
 
-template<ecef_point EcefPoint, class AnyVector>
+template<ecef_point EcefPoint, ecef_vector_operand AnyVector>
 	requires(
-		requires(const AnyVector& v) { typename AnyVector::datum_type; v.vector(); v.frameData(); } &&
 		std::is_same_v<ecef_horizontal_datum_t<typename AnyVector::datum_type>, typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EcefPoint>::reference_frame>::datum_type>
 	)
 constexpr EcefPoint operator+(EcefPoint lhs, const AnyVector& rhs)
@@ -405,9 +404,8 @@ constexpr EcefPoint operator+(EcefPoint lhs, const AnyVector& rhs)
 	return lhs + v;
 }
 
-template<ecef_point EcefPoint, class AnyVector>
+template<ecef_point EcefPoint, ecef_vector_operand AnyVector>
 	requires(
-		requires(const AnyVector& v) { typename AnyVector::datum_type; v.vector(); v.frameData(); } &&
 		std::is_same_v<typename AnyVector::datum_type, typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EcefPoint>::reference_frame>::datum_type>
 	)
 constexpr EcefPoint operator-(EcefPoint lhs, const AnyVector& rhs)

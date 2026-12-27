@@ -34,6 +34,9 @@
 //	INCLUDES
 //------------------------
 
+#include <ratio>
+#include <type_traits>
+
 #include <gtest/gtest.h>
 
 #include "gtest_units.h"
@@ -60,6 +63,60 @@ inline namespace coordinates
 		using VecECEF  = Vector<coordinateFrames::ECEFFrame<WgsHoriz>>;
 		using VecENU   = Vector<coordinateFrames::ENUFrame<Wgs>>;
 		using VecNED   = Vector<coordinateFrames::NEDFrame<Wgs>>;
+
+		// Including the legacy ECEF overloads must not make unrelated quantities appear addable.
+		template<class L, class R>
+		static consteval bool rejectsArithmetic()
+		{
+			return !requires(L l, R r) { l + r; } && !requires(L l, R r) { l - r; } && !requires(L l, R r) { l += r; } && !requires(L l, R r) { l -= r; };
+		}
+
+		// Every pair in this list is a different physical dimension. Check both directions.
+		template<class First, class... Rest>
+		static consteval bool disjointDimensions()
+		{
+			if constexpr (sizeof...(Rest) == 0)
+				return true;
+			else
+				return ((!std::is_constructible_v<First, const Rest&> && !std::is_assignable_v<First&, const Rest&> &&
+				         !std::is_constructible_v<Rest, const First&> && !std::is_assignable_v<Rest&, const First&> && rejectsArithmetic<First, Rest>() &&
+				         rejectsArithmetic<Rest, First>()) &&
+				        ...) &&
+				       disjointDimensions<Rest...>();
+		}
+
+		// Compare the actual constructor and assignment with an independent rational specification.
+		// Each axis visits every signed 8-bit value once, in different orders to catch permutations.
+		// The products below are small exact integers. Only the final division needs rounding.
+		template<class From, class To, class Factor>
+		static consteval bool convertsComponents()
+		{
+			using Source = Vector<VecECEF::reference_frame, From>;
+			using Target = Vector<VecECEF::reference_frame, To>;
+			using A      = typename From::conversion_factor;
+			using B      = typename To::conversion_factor;
+			static_assert(std::ratio_equal_v<std::ratio_divide<typename A::conversion_ratio, typename B::conversion_ratio>, Factor>);
+			static_assert(std::ratio_equal_v<typename A::pi_exponent_ratio, typename B::pi_exponent_ratio>);
+			static_assert(A::translation_ratio::num == 0 && B::translation_ratio::num == 0);
+			for (int i = 0; i < 256; ++i)
+			{
+				const double x = i - 128;
+				const double y = 127 - i;
+				const double z = (i + 64) % 256 - 128;
+				const Source source{From(x), From(y), From(z)};
+				const Target constructed = source;
+				Target       assigned;
+				assigned           = source;
+				const auto correct = [=](const auto& v)
+				{
+					return v.x().raw() == x * Factor::num / Factor::den && v.y().raw() == y * Factor::num / Factor::den &&
+					       v.z().raw() == z * Factor::num / Factor::den;
+				};
+				if (!correct(constructed.components()) || !correct(assigned.components()))
+					return false;
+			}
+			return true;
+		}
 	};
 
 	//======================================================
@@ -145,6 +202,117 @@ inline namespace coordinates
 	//======================================================
 	//	Vector<Frame> -- frame conversion is ROTATION ONLY
 	//======================================================
+
+	TEST_F(VectorFirstClassTest, conversionContract)
+	{
+		using Kph  = units::velocity::kilometers_per_hour<>;
+		using Mps  = units::velocity::meters_per_second<>;
+		using Mph  = units::velocity::miles_per_hour<>;
+		using Foot = std::ratio<3048, 10000>;
+		using Mile = std::ratio_multiply<Foot, std::ratio<5280>>;
+		static_assert(convertsComponents<centimeters<>, meters<>, std::ratio<1, 100>>());
+		static_assert(convertsComponents<meters<>, centimeters<>, std::ratio<100>>());
+		static_assert(convertsComponents<feet<>, meters<>, Foot>());
+		static_assert(convertsComponents<Kph, Mps, std::ratio<1000, 3600>>());
+		static_assert(convertsComponents<Mph, Mps, std::ratio_divide<Mile, std::ratio<3600>>>());
+		static_assert(convertsComponents<Mps, Kph, std::ratio<3600, 1000>>());
+
+		using Speed        = Vector<VecECEF::reference_frame, Mps>;
+		using Rate         = Vector<VecNED::reference_frame, units::angular_velocity::degrees_per_second<>>;
+		using Count        = Vector<VecECEF::reference_frame, meters<int>>;
+		using Force        = Vector<VecECEF::reference_frame, units::force::newtons<>>;
+		using Time         = Vector<VecECEF::reference_frame, units::time::seconds<>>;
+		using Acceleration = Vector<VecENU::reference_frame, units::acceleration::meters_per_second_squared<>>;
+		static_assert(disjointDimensions<VecECEF, Speed, Rate, Force, Time, Acceleration>());
+		static_assert(!std::is_constructible_v<Count, VecECEF>);
+		static_assert(std::is_copy_constructible_v<Count>);
+		static_assert(rejectsArithmetic<PositionECEF<Wgs>, Speed>());
+		SUCCEED();
+	}
+
+	TEST_F(VectorFirstClassTest, unitConversionPreservesLocalAxes)
+	{
+		using Cm = Vector<VecENU::reference_frame, centimeters<>>;
+		const PositionGeodetic<Wgs> origin(0.0_deg, 90.0_deg, 0.0_m);
+		const Cm                    east(100.0_cm, 0.0_cm, 0.0_cm, origin);
+		const VecENU                metres = east;
+		EXPECT_EQ(east.frameData(), metres.frameData());
+		EXPECT_UNITS_EQ(1.0_m, metres.components().x());
+
+		// The same east vector points down at the prime meridian.
+		const PositionGeodetic<Wgs> meridian(0.0_deg, 0.0_deg, 0.0_m);
+		VecENU                      target(0.0_m, 0.0_m, 0.0_m, meridian);
+		const auto                  frame = target.frameData();
+		target                            = east;
+		EXPECT_EQ(frame, target.frameData());
+		EXPECT_UNITS_NEAR(0.0_m, target.components().x(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(0.0_m, target.components().y(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(-1.0_m, target.components().z(), 1.0e-8_m);
+
+		// An ENU-to-NED axis swap alone is valid only at the same origin.
+		const VecNED local(east);
+		EXPECT_EQ(east.frameData(), local.frameData());
+		EXPECT_UNITS_EQ(1.0_m, local.components().y());
+		VecNED remote(0.0_m, 0.0_m, 0.0_m, meridian);
+		remote = east;
+		EXPECT_UNITS_NEAR(0.0_m, remote.components().y(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(1.0_m, remote.components().z(), 1.0e-8_m);
+	}
+
+	TEST_F(VectorFirstClassTest, legacyUnitConversion)
+	{
+		const VectorECEF<WgsHoriz, feet> legacy(1.0_ft, 0.0_ft, 0.0_ft);
+		const VecECEF                    metres = legacy;
+		EXPECT_UNITS_EQ(0.3048_m, metres.components().x());
+	}
+
+	TEST_F(VectorFirstClassTest, unitConversion)
+	{
+		using Frame = VecECEF::reference_frame;
+		using Cm    = Vector<Frame, centimeters<>>;
+		using Kph   = Vector<Frame, units::velocity::kilometers_per_hour<>>;
+		using Mps   = Vector<Frame, units::velocity::meters_per_second<>>;
+
+		const Cm      offset(100.0_cm, -25.0_cm, 250.0_cm);
+		const VecECEF metres = offset;
+		EXPECT_UNITS_EQ(1.0_m, metres.components().x());
+		EXPECT_UNITS_EQ(-0.25_m, metres.components().y());
+		EXPECT_UNITS_EQ(2.5_m, metres.components().z());
+
+		Mps speed;
+		speed = Kph(36.0_kph, 0.0_kph, -18.0_kph);
+		EXPECT_UNITS_EQ(10.0_mps, speed.components().x());
+		EXPECT_UNITS_EQ(-5.0_mps, speed.components().z());
+	}
+
+	TEST_F(VectorFirstClassTest, convertUnitsAndRotate)
+	{
+		using Kph = Vector<VecENU::reference_frame, units::velocity::kilometers_per_hour<>>;
+		using Mps = Vector<VecECEF::reference_frame, units::velocity::meters_per_second<>>;
+
+		// At the equator and prime meridian, east points along ECEF +Y.
+		const PositionGeodetic<Wgs> origin(0.0_deg, 0.0_deg, 0.0_m);
+		const Kph                   east(36.0_kph, 0.0_kph, 0.0_kph, origin);
+		const Mps                   ecef(east);
+		EXPECT_UNITS_NEAR(0.0_mps, ecef.components().x(), 1.0e-7_mps);
+		EXPECT_UNITS_NEAR(10.0_mps, ecef.components().y(), 1.0e-7_mps);
+		EXPECT_UNITS_NEAR(0.0_mps, ecef.components().z(), 1.0e-7_mps);
+	}
+
+	TEST_F(VectorFirstClassTest, rotateDimensionlessScale)
+	{
+		using Percent    = units::concentration::percent<>;
+		using Direction  = Vector<VecENU::reference_frame, units::dimensionless<>>;
+		using Percentage = Vector<VecECEF::reference_frame, Percent>;
+		const PositionGeodetic<Wgs> origin(0.0_deg, 0.0_deg, 0.0_m);
+		const Direction             east(0.5, 0.0, 0.0, origin);
+		const Percentage            ecef = east;
+		EXPECT_NEAR(50.0, ecef.components().y().raw(), 1.0e-8);
+
+		const Vector<VecENU::reference_frame, Percent>                 half(Percent(50.0), Percent(0.0), Percent(0.0), origin);
+		const Vector<VecECEF::reference_frame, units::dimensionless<>> ratio = half;
+		EXPECT_NEAR(0.5, ratio.components().y().raw(), 1.0e-8);
+	}
 
 	TEST_F(VectorFirstClassTest, enuToEcefRotationOnly)
 	{
