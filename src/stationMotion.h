@@ -66,9 +66,9 @@ inline namespace coordinates
 
 	/// Advance a dated ECEF position at constant velocity in its own realization. A negative interval
 	/// goes backwards. Transform the result at its new epoch if a different realization is wanted.
-	template<motion_detail::ecef_position P, class Unit, std::same_as<years<>> Epoch>
-	    requires units::same_dimension<Unit, meters_per_second<>>
-	[[nodiscard]] constexpr P propagate(P position, const Vector<typename P::reference_frame, Unit>& velocity, Epoch epoch)
+	template<motion_detail::ecef_position P, class Frame, class Unit, std::same_as<years<>> Epoch>
+	    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
+	[[nodiscard]] constexpr P propagate(P position, const Vector<Frame, Unit>& velocity, Epoch epoch)
 	{
 		const auto dt           = motion_detail::epochInterval(epoch, position.date());
 		const auto [vx, vy, vz] = velocity.vector();
@@ -128,12 +128,10 @@ inline namespace coordinates
 	/// Only pairs at least minimumSpan apart contribute slopes. All observations contribute to scatter.
 	/// Returns no fit for invalid input or no qualifying pair. Storage is quadratic in the sample count,
 	/// so use representative epochs for long, densely sampled records.
-	template<std::ranges::forward_range History, class Unit = meters_per_second<>>
-	    requires motion_detail::local_axes<std::ranges::range_value_t<History>> && units::same_dimension<Unit, meters_per_second<>>
-	[[nodiscard]] std::optional<HorizontalFit>
-	fitHorizontalVelocity(History&&                                                                          history,
-	                      julian_years<>                                                                     minimumSpan,
-	                      const Vector<typename std::ranges::range_value_t<History>::reference_frame, Unit>& baseline = {})
+	template<std::ranges::forward_range History, class Frame = typename std::ranges::range_value_t<History>::reference_frame, class Unit = meters_per_second<>>
+	    requires motion_detail::local_axes<std::ranges::range_value_t<History>> &&
+	             std::same_as<Frame, typename std::ranges::range_value_t<History>::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
+	[[nodiscard]] std::optional<HorizontalFit> fitHorizontalVelocity(History&& history, julian_years<> minimumSpan, const Vector<Frame, Unit>& baseline = {})
 	{
 		using P     = std::ranges::range_value_t<History>;
 		using Local = ENUFrame<typename P::datum_type>;

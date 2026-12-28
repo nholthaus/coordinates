@@ -91,7 +91,10 @@ inline namespace coordinates
 		using Bare  = Coordinate<ECEFFrame<horizontalDatums::ITRF2014>, CartesianTuple>;
 		static_assert(canUseLocalAxes<Position> && !canUseLocalAxes<Bare>);
 		static_assert(canPropagate<Velocity, Epoch> && canFit<Velocity>);
-		static_assert(!canPropagate<Other, Epoch> && !canFit<Other>);
+		static_assert(!canPropagate<Other, Epoch>);
+		static_assert(!canFit<Other>);
+		using Local = VelocityVector<ENUFrame<datums::ITRS2014>>;
+		static_assert(!canPropagate<Local, Epoch> && !canFit<Local>);
 		static_assert(!canPropagate<Vector<Frame>, Epoch> && !canFit<Vector<Frame>>);
 		static_assert(!canPropagate<Velocity, Span> && !canPropagate<Velocity, double>);
 	}
