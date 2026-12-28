@@ -47,6 +47,11 @@ set(PUBLIC_HEADERS
         hillshadeCanvas.h
         heightKinds.h
         image.h
+        map.h
+        geography.h
+        projection.h
+        worldprojections.h
+        shoreline.h
         heights.h
         kinematics.h
         latitudeConversion.h
@@ -130,6 +135,15 @@ target_sources(coordinates
 # Sources with bloat knobs
 # ----------------------------
 set(_sources)
+
+option(COORDINATES_ENABLE_GEOGRAPHY "Read GeoJSON, KML and GPX files" OFF)
+if (COORDINATES_ENABLE_GEOGRAPHY)
+    find_package(nlohmann_json CONFIG REQUIRED)
+    find_package(tinyxml2 CONFIG REQUIRED)
+    list(APPEND _sources geography.cpp)
+    target_compile_definitions(coordinates PUBLIC COORDINATES_ENABLE_GEOGRAPHY=1)
+    target_link_libraries(coordinates PRIVATE nlohmann_json::nlohmann_json tinyxml2::tinyxml2)
+endif()
 
 if (COORDINATES_ENABLE_GEOIDS)
     if (COORDINATES_ENABLE_EGM96)

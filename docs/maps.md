@@ -1,0 +1,80 @@
+# Drawing maps
+
+Use `projection.h` for point calculations, `map.h` for a drawing and `shoreline.h` for binary shorelines. These headers are individually opt-in. Link against `coordinates::coordinates` as usual.
+
+## Draw a coastline
+
+With the file readers enabled and a GeoJSON subset containing the mainland, Tasmania and nearby islands, the following program writes a scalable outline and a printable Letter sheet.
+
+```cpp
+#include <map.h>
+
+using namespace units::literals;
+
+int main()
+{
+    const GeoJSON australia("australia.geojson");
+    const AzimuthalEquidistant projection(-27.0_deg, 134.0_deg);
+
+    Map map(projection);
+    map.outline(australia);
+    map.writeSvg("australia.svg");
+    map.writePdf("australia.pdf", 11.0_in, 8.5_in);
+}
+```
+
+Change the declaration to `const Mercator projection(134.0_deg);` to keep the central meridian and switch to ellipsoidal Mercator. To select features in a larger file, use `GeoJSON countries("countries.geojson", "ADMIN", "Australia");`. Feature selection retains every polygon of each matching feature, including distant islands if present.
+
+## Draw a second layer
+
+```cpp
+const KML flight("flight.kml");
+map.draw(flight, Color::Red);
+map.writeSvg("flight.svg", 11.0_in, 8.5_in);
+const Image image = map.image(1600, 1200);
+```
+
+The first drawing sets the extent. Subsequent layers are clipped to it. Use `map.fit(area)` or `map.fit(southwest, northeast)` with two projected points to fix the extent explicitly. Do this before drawing a single isolated point. A horizontal or vertical line gets a square extent. The page uses one scale for both axes. Physical sheets have a 24 point margin. Raster arguments are width followed by height. Supply a HillshadeCanvas as the third argument of image to sample terrain underneath the vectors. This uses nearest neighbour sampling.
+
+Use `map.draw(track)` for an ordered range of geodetic points, including a coastline stored as an open polyline. Use `outline` for closed rings. Both operations stroke geometry. They preserve holes as boundaries, without filling polygons. Successive vertices follow the short longitude interval with linear latitude interpolation and adaptive subdivision. Insert intermediate vertices to specify the long way around or to describe a particular route. The renderer cuts paths at the view seam and refines visible portions at the horizon. Subdegree visible slivers between invisible samples may be missed. Set finite bounds for views with an unbounded horizon.
+
+## Work with a projected point
+
+```cpp
+const LLA hobart(-42.88_deg, 147.33_deg, 0.0_m);
+const UTM grid(55, Hemisphere::South);
+
+const auto point = grid.project(hobart);
+const auto east  = point.easting();
+const auto north = point.northing();
+const auto place = grid.unproject(point);
+```
+
+East and north are lengths. The inverse recovers a horizontal position with latitude and longitude. Altitude is discarded by projection. Projected points have the projection family in their type and carry their defining parameters. Different parameters throw on inverse. Pass two lengths directly to unproject when the grid is already known. Use visible(latitude, longitude) for a domain check. Invalid inputs and undefined inverses throw. No datum shift or automatic UTM zone change occurs.
+
+| Construction | Model and limits |
+| --- | --- |
+| AzimuthalEquidistant(lat, lon) or AzimuthalEquidistant(centre) | Ellipsoidal geodesics. Excludes the last degree around the antipode. |
+| Mercator(lon), WebMercator(lon) | WGS84 ellipsoid and sphere respectively. Poles excluded. No tile latitude clamp. |
+| Equirectangular(lon, parallel) | Sphere. Both angles default to zero. |
+| TransverseMercator(lon, lat), UTM(zone, hemisphere) | WGS84, fourth-order series, within 15 degrees of the central meridian. UTMs require the selected hemisphere and latitudes from 80 S to 84 N. |
+| LambertConformalConic(lat, lon, parallel1, parallel2), AlbersEqualArea(lat, lon, parallel1, parallel2) | WGS84, two standard parallels and zero false offsets. |
+| Orthographic, Stereographic, Gnomonic, LambertAzimuthalEqualArea | Sphere. Supply latitude and longitude or a Hemisphere pole and optional longitude. Orthographic and gnomonic restrict the visible hemisphere. |
+| Sinusoidal, Mollweide, EqualEarth, Robinson, WinkelTripel | Sphere. Optional central meridian. Robinson uses cubic Hermite interpolation of five-degree table values. Other interpolation schemes give slightly different results. |
+
+The spherical methods use a radius of 6378137 metres. The ellipsoidal methods use WGS84 unless the centre of an azimuthal equidistant map supplies another datum. These are mathematical projections. They do not implement a general CRS database.
+
+## Reading files
+
+The binary readers in `shoreline.h` work without parser dependencies.
+
+- `Shapefile("coast.shp")` reads 2D polyline and polygon records, including multipart geometry and optional DBF attributes. Supply a supported geographic WGS84 ESRI .prj or explicitly pass WGS84_G1674{} when the sidecar is absent.
+- `GSHHG("gshhs_l.b")` reads native big-endian shoreline polygons and preserves container identifiers.
+
+For GeoJSON, KML and GPX, install the nlohmann_json and tinyxml2 CMake packages and configure coordinates with `-DCOORDINATES_ENABLE_GEOGRAPHY=ON`. The option defaults to OFF. The tested versions are 3.12.0 and 11.0.0. The parsers load local files into memory. A file constructor reports the path and cause on failure.
+
+- GeoJSON accepts geographic features, collections and multi-geometries, with longitude first.
+- KML reads local placemark geometry and names. Styling is ignored. Network links, overlays, models and extended tracks are unsupported.
+- GPX reads waypoints, routes and track segments.
+
+The file adapters expose paths with source feature indices. Use already extracted data for compressed archives. KMZ and GeoPackage are outside this interface.

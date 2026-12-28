@@ -49,8 +49,11 @@ inline namespace coordinates
 		//  ----------------------------------------------------------------------------
 		struct Color
 		{
-			std::uint8_t r{0}, g{0}, b{0};
+			std::uint8_t       r{0}, g{0}, b{0};
+			static const Color Red;
 		};
+
+		inline constexpr Color Color::Red{255, 0, 0};
 
 		/// A [0,1] intensity as an 8-bit channel value (clamped).
 		[[nodiscard]] inline std::uint8_t channel(double intensity)
