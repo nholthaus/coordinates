@@ -243,11 +243,11 @@ inline namespace coordinates
                 longitude = longitude < 0.0_deg ? longitude + 360.0_deg : longitude;
 
                 if (latitude > 58_deg || latitude < 24_deg)
-                    throw std::runtime_error("Latitude out of bounds while calculating GEOID12A undulation.");
+                    throw std::runtime_error("Latitude out of bounds while calculating USGG2012 undulation.");
                 if (longitude > 300_deg || longitude < 230_deg)
-                    throw std::runtime_error("Longitude out of bounds while calculating GEOID12A undulation.");
+                    throw std::runtime_error("Longitude out of bounds while calculating USGG2012 undulation.");
 
-                // convert the lat/lon to the closest indices in the EGM96 look-up table.
+                // convert the lat/lon to the closest indices in the USGG2012 look-up table.
                 // The LUT layout is :
                 //
                 //  58 N + ----------------- +

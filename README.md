@@ -329,6 +329,14 @@ never be silently interchanged; mixing two different kinds is a compile error. A
 into a kind implicitly (so `LLA p(34_deg, -118_deg, 100_m)` is unchanged), and `.to<PlainUnit>()` unwraps
 when you need the raw value.
 
+`geocentricLatitude()` uses the surface of the reference ellipsoid and ignores altitude.
+For the angle of an elevated point from Earth's center, convert it to ECEF and use
+`atan2(z, hypot(x, y))` with all components in the same unit.
+
+`toOrthometricHeight()` uses the current vertical datum. An ellipsoid alone supplies
+no geoid correction. To express an ellipsoidal `LLA` position `gps` relative to EGM96,
+enable that model and use `PositionGeodetic<datums::WGS84_G1674_MSL>(gps).altitude()`.
+
 ---
 
 ### Datum and Epoch

@@ -152,7 +152,7 @@ inline namespace coordinates
 			constexpr void setLongitude(typename base::template slot_type<1> v) { base::template setSlot<1>(v); }
 			constexpr void setAltitude(typename base::template slot_type<2> v) { base::template setSlot<2>(v); }
 
-			/// This point's geocentric latitude, via the datum's reference ellipsoid.
+			/// Geocentric latitude on the reference ellipsoid at this geodetic latitude. Ignores altitude.
 			[[nodiscard]] angles::Geocentric geocentricLatitude() const
 			{
 				return convertLatitude<GeocentricLatitude, typename datum_traits<Datum>::reference_ellipsoid>(latitude());
@@ -165,7 +165,7 @@ inline namespace coordinates
 				        base::template slot<0>(), base::template slot<1>(), base::template slot<2>());
 			}
 
-			/// This point's height above the geoid (MSL), converting from the datum's vertical reference.
+			/// Height in this datum's vertical reference. An ellipsoid alone supplies no geoid correction.
 			[[nodiscard]] heights::Orthometric toOrthometricHeight() const
 			{
 				return convertFromEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(
