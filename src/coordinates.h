@@ -67,6 +67,7 @@
 #include <vectorNED.h>
 
 #include <kinematics.h>
+#include <stationMotion.h>
 
 #include <bodyFrame.h>
 #include <pose.h>

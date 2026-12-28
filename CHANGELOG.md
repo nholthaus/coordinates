@@ -12,6 +12,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- **Station motion** (`<stationMotion.h>`). Propagate a dated ECEF position at a constant velocity,
+  fit east and north velocities from a station history, or interpolate them from nearby samples.
+  These operations use caller-supplied observations or rates and work with terrain and geoid models disabled.
 - **Ergonomic member API** (per `docs/API-form-policy.md`). Two-point measurements now read as directional
   members returning their distinctly-tagged kind: `a.euclideanDistanceTo(b)` (`ranges::Euclidean`),
   `a.slantRangeTo(b)` (`ranges::Euclidean` -- a slant range is a straight-line distance),
@@ -113,6 +116,7 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Fixed
 
+- Ensured the Windows static library can be installed when all optional data sources are disabled.
 - Fixed the hillshade aspect computation, which used an integer-backed `dimensionless` accumulator and so
   truncated the aspect angle (radians) to whole integers, discarding almost all of the slope-facing-direction
   signal. Aspect is now a floating-point value. The effect is invisible on near-flat terrain (the previous

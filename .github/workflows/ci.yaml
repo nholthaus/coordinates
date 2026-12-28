@@ -209,10 +209,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Feature-toggle build.
   #
-  # Proves the feature knobs compile in a non-default state. DTED is turned OFF
-  # with BOTH DTED and GEOIDS off. In that configuration the library has no .cpp
-  # translation units (all sources are guarded behind those options); the target
-  # sets LINKER_LANGUAGE CXX so CMake can still link the (header-only) library.
+  # Compile the umbrella header and install the library with all data sources off.
   # ---------------------------------------------------------------------------
   feature-toggles:
     name: feature-toggles
@@ -248,10 +245,11 @@ jobs:
       # is intentionally NOT built here: the tests exercise geoid/DTED functionality by design and
       # reference those symbols unconditionally, so they cannot (and should not) link when those
       # features are compiled out. BUILD_TESTING=OFF keeps the job scoped to the library.
-      - name: Build library (features off)
+      - name: Build and install library (features off)
         shell: bash
         run: |
           cmake --build build --parallel
+          cmake --install build --prefix "$PWD/_install"
 
   # ---------------------------------------------------------------------------
   # Install-smoke consumer build.
@@ -259,11 +257,11 @@ jobs:
   # Installs `units` and `coordinates` into a shared prefix, then configures a
   # tiny throwaway consumer project that does find_package(coordinates CONFIG
   # REQUIRED), links coordinates::coordinates, and compiles a .cpp that includes
-  # the umbrella <coordinates.h> and instantiates + converts an LLA to an ECEF.
-  # This proves the installed package's headers and config files are complete.
+  # the umbrella <coordinates.h>, converts an LLA to ECEF and checks a station
+  # displacement and the resulting observation date.
   #
   # units must be findable by the consumer too: coordinatesConfig.cmake calls
-  # find_dependency(units 3.5.1 CONFIG). We install units into the same prefix
+  # find_dependency(units 3.6.1 CONFIG). We install units into the same prefix
   # up front so both coordinates' build and the consumer's find_package resolve
   # it from CMAKE_PREFIX_PATH (no FetchContent needed downstream).
   # ---------------------------------------------------------------------------
@@ -285,18 +283,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build git
 
-      # Build + install the units dependency (v3.5.1, the same tag the repo's
+      # Build + install the units dependency (v3.6.1, the same tag the repo's
       # FetchContent fallback pins) into the shared prefix so find_package(units)
       # resolves for both the coordinates build and the consumer.
       - name: Build and install units
         shell: bash
         run: |
-          git clone --depth 1 --branch v3.5.1 https://github.com/nholthaus/units.git units-src
+          git clone --depth 1 --branch v3.6.1 https://github.com/nholthaus/units.git units-src
           cmake -S units-src -B units-build \
             -G "Ninja" \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_DOCS=OFF
+            -DUNITS_BUILD_TESTS=OFF \
+            -DUNITS_BUILD_DOCS=OFF
           cmake --build units-build --parallel
           cmake --install units-build --prefix "$PWD/_install"
 
@@ -308,6 +306,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
             -DCOORDINATES_BUILD_TESTS=OFF \
+            -DCOORDINATES_FETCH_DEPS=OFF \
             -DCMAKE_C_COMPILER=gcc \
             -DCMAKE_CXX_COMPILER=g++ \
             -DCMAKE_PREFIX_PATH="$PWD/_install"
@@ -335,6 +334,7 @@ jobs:
 
           cat > consumer/main.cpp <<'EOF'
           #include <coordinates.h>
+          #include <cmath>
 
           int main()
           {
@@ -344,7 +344,19 @@ jobs:
               coordinates::LLA  lla;
               coordinates::ECEF ecef = lla;
               (void) ecef;
-              return 0;
+
+              // At latitude and longitude zero, east is +Y and north is +Z.
+              using namespace coordinates;
+              using namespace units::literals;
+              const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
+              const auto year = units::time::julian_years<>(1.0);
+              const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
+              const auto predicted = propagate(station, drift.at(station), 2022.0_yr);
+              const bool correct = predicted.date() == 2022.0_yr
+                                && predicted.x() == station.x()
+                                && std::abs(predicted.y().value() - 0.040) < 1e-12
+                                && std::abs(predicted.z().value() + 0.020) < 1e-12;
+              return correct ? 0 : 1;
           }
           EOF
 

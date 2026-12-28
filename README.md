@@ -344,7 +344,8 @@ enable that model and use `PositionGeodetic<datums::WGS84_G1674_MSL>(gps).altitu
 - `date()`  
   Returns the decimal-year date associated with the position.
 
-The date is used when converting between datums that include time-dependent components.
+Time-dependent datum conversions use the observation date. To predict a station's position
+at another date, supply its [velocity](#station-motion).
 
 ---
 
@@ -699,6 +700,54 @@ auto hae = point.toEllipsoidHeight();   // heights::Ellipsoidal (undulation adde
 
 // The two heights are distinct types: `msl + hae` is a compile error. Unwrap to operate in plain units:
 meters<> altitudeMSL = point.toOrthometricHeight().to<meters<>>();
+```
+
+---
+
+## Station Motion
+
+A datum conversion expresses a position in another frame at the observation date.
+`propagate` predicts a position at another date using a constant velocity in the same
+Earth-fixed frame. For example, at the equator on the prime meridian, east is +Y and north is +Z.
+
+```cpp
+#include <coordinates.h>
+
+using namespace coordinates;
+using namespace units::literals;
+
+const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
+const auto year = units::time::julian_years<>(1.0);
+const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
+const auto predicted = propagate(station, drift.at(station), 2022.0_yr);
+// predicted.y() is 0.040 m and predicted.z() is -0.020 m.
+```
+
+The `years<>` dates label decimal epochs. A difference of one means one Julian year
+(365.25 days). `drift.at(station)` rotates the east and north rates into ECEF once at the
+starting position. The result keeps the position's frame and length units. For a rate in
+millimetres per Julian year, pass `2.0_mm / year` as a component of `VelocityVector` or
+`HorizontalVelocity`. The duration `1_yr` is 365 days. Use an ellipsoid-backed datum like
+`datums::ITRS2014` for operations that need local east and north.
+
+- `fitHorizontalVelocity(history, minSpan)` uses pairs of observations at least `minSpan`
+  apart. Supply a Julian-year span and finite ECEF positions in increasing date order.
+  An optional third argument supplies a baseline ECEF velocity. The fit reports the
+  remaining east and north rates and the position scatter in metres.
+- `interpolateHorizontalVelocity(station, samples, options)` estimates local east and north
+  rates from `HorizontalSample` values. `HorizontalInterpolation` controls the search radius,
+  distance scale and Huber threshold. Distances are straight ECEF chords.
+
+Both estimators return `std::nullopt` for invalid inputs or insufficient data.
+
+The [station motion example](examples/stationMotion.cpp) contains two synthetic station
+histories and just one position at a third site. It fits both histories, interpolates a
+velocity for the third site and checks its three-year displacement of 48 mm east and
+12 mm south. With examples and tests enabled, run it from your configured build folder.
+
+```sh
+cmake --build . --target stationMotion --config Release
+ctest -C Release -R examples.stationMotion -V
 ```
 
 ---

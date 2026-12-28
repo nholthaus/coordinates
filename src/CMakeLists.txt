@@ -6,7 +6,6 @@ target_compile_features(coordinates PUBLIC cxx_std_23)
 set_target_properties(coordinates PROPERTIES
         CXX_EXTENSIONS OFF
         POSITION_INDEPENDENT_CODE ON
-        LINKER_LANGUAGE CXX    # the library may have no .cpp sources when GEOID/DTED are off
 )
 
 target_link_libraries(coordinates PUBLIC units::units)
@@ -54,6 +53,7 @@ set(PUBLIC_HEADERS
         shoreline.h
         heights.h
         kinematics.h
+        stationMotion.h
         latitudeConversion.h
         geodesicDirectResult.h
         geodesicInverseResult.h
@@ -186,6 +186,9 @@ else()
     target_compile_definitions(coordinates PUBLIC COORDINATES_ENABLE_LOS=0)
 endif()
 
+if (NOT _sources)
+    list(APPEND _sources coordinates.cpp)
+endif()
 target_sources(coordinates PRIVATE ${_sources})
 
 # ----------------------------
