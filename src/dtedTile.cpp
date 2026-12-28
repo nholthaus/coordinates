@@ -275,7 +275,7 @@ meters<> DTEDTile::elevation(size_t latitudeIndex, size_t longitudeIndex) const
 	}
 
 	// check tile in bounds
-	if (latitudeIndex > m_metadata.numLatitudeLines() || longitudeIndex > m_metadata.numLongitudeLines())
+	if (latitudeIndex >= m_metadata.numLatitudeLines() || longitudeIndex >= m_metadata.numLongitudeLines())
 	{
 		auto fmt = [](double v) -> std::string
 		{

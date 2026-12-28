@@ -303,6 +303,20 @@ namespace
 		EXPECT_EQ(arcseconds(3.0), metadata.longitudeResolution());
 	}
 
+	TEST_F(TileTest, elevationIndexBounds)
+	{
+		const DTEDTile tile(test_data_file("e141_s13.dt1"));
+		const auto     metadata = tile.metadata();
+		const auto     rows     = metadata.numLatitudeLines();
+		const auto     columns  = metadata.numLongitudeLines();
+
+		ASSERT_EQ(1201u, rows);
+		ASSERT_EQ(1201u, columns);
+		EXPECT_EQ(7_m, tile.elevation(rows - 1, columns - 1));
+		EXPECT_THROW(tile.elevation(rows, 0), tile_out_of_bounds);
+		EXPECT_THROW(tile.elevation(0, columns), tile_out_of_bounds);
+	}
+
 	TEST_F(TileTest, elevation)
 	{
 		DTEDTile tile(test_data_file("e141_s13.dt1"));
@@ -345,6 +359,70 @@ namespace
 		// const auto generatedData = read_file_bytes(fs::path("./e141_s13.pgm"));
 		// const auto goldenData    = read_file_bytes(test_data_file("e141_s13.pgm"));
 	//	EXPECT_EQ(goldenData, generatedData);
+	}
+
+	// A plane rising eastward by half a metre per metre at the hillshade's nominal scale.
+	class SlopingTile final : public DTEDTile
+	{
+	public:
+		SlopingTile(degrees<> north, degrees<> east)
+		{
+			m_metadata.setNortheastLatitude(north);
+			m_metadata.setNortheastLongitude(east);
+			m_metadata.setLatitudeResolution(0.25_deg);
+			m_metadata.setLongitudeResolution(0.5_deg);
+		}
+
+		TileMetadata metadata() const override { return m_metadata; }
+
+		using DTEDTile::elevation;
+		meters<> elevation(const degrees<>& latitude, const degrees<>& longitude) const override
+		{
+			if (!(latitude >= 0.0_deg && latitude <= m_metadata.northeastLatitude() &&
+			      longitude >= 0.0_deg && longitude <= m_metadata.northeastLongitude()))
+				throw std::out_of_range("sample outside tile");
+			return meters<>(55560.0 * longitude.value());
+		}
+	};
+
+	TEST_F(TileTest, rectangularTerrain)
+	{
+		const SlopingTile tile(1.0_deg, 2.0_deg);
+		const auto        data = topography::image(&tile, 0.25_deg);
+		ASSERT_EQ(data.size(), 5u);
+		ASSERT_EQ(data.front().size(), 9u);
+		EXPECT_EQ(data.front().front(), 0);
+		EXPECT_EQ(static_cast<uint8_t>(data.back().back()), 255);
+
+		const auto shade = hillshade(&tile, 0.25_deg);
+		ASSERT_EQ(shade.size(), 5u);
+		ASSERT_EQ(shade.front().size(), 9u);
+		EXPECT_EQ(shade[1][1], 218);
+		EXPECT_EQ(shade[3][7], 218);
+		EXPECT_EQ(shade[3][8], 0);
+	}
+
+	TEST_F(TileTest, nativeTerrainSpacing)
+	{
+		// Doubling only the longitude interval must leave the physical slope unchanged.
+		const SlopingTile tile(1.0_deg, 1.0_deg);
+		const auto        shade = hillshade(&tile);
+		ASSERT_EQ(shade.size(), 5u);
+		ASSERT_EQ(shade.front().size(), 3u);
+		EXPECT_EQ(shade[2][1], 218);
+	}
+
+	TEST_F(TileTest, terrainSamplesStayInsideTile)
+	{
+		const SlopingTile tile(1.0_deg, 0.3_deg);
+		const auto        shade = hillshade(&tile, 0.1_deg);
+		ASSERT_EQ(shade.size(), 11u);
+		ASSERT_EQ(shade.front().size(), 4u);
+		EXPECT_EQ(shade[9][2], 218);
+
+		const HillshadeCanvas canvas(&tile, 0.5_deg);
+		EXPECT_EQ(canvas.rows(), 3);
+		EXPECT_EQ(canvas.columns(), 1);
 	}
 
 	TEST_F(TileTest, hillshade)

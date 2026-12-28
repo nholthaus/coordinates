@@ -930,6 +930,39 @@ inline namespace coordinates
 		return true;
 	}
 
+	namespace algorithmDetail
+	{
+		// Sample from the northwest corner. A native tile may have fewer columns than rows
+		// even when its latitude and longitude spans are equal.
+		struct TerrainGrid
+		{
+			TerrainGrid(const TileMetadata& tile, degrees<> resolution)
+			    : north(tile.northeastLatitude()), south(tile.southwestLatitude())
+			    , west(tile.southwestLongitude()), east(tile.northeastLongitude())
+			    , dy(resolution == 0.0_deg ? tile.latitudeResolution() : resolution)
+			    , dx(resolution == 0.0_deg && tile.longitudeResolution() > 0.0_deg ? tile.longitudeResolution() : dy)
+			{
+			}
+
+			[[nodiscard]] degrees<> latitude(int row) const { return units::max(south, north - row * dy); }
+			[[nodiscard]] degrees<> longitude(int col) const { return units::min(east, west + col * dx); }
+
+			const degrees<> north, south, west, east, dy, dx;
+			const int       width = samples(west, east, dx), height = samples(south, north, dy);
+
+		private:
+			static int samples(degrees<> low, degrees<> high, degrees<> step)
+			{
+				if (!(step > 0.0_deg) || !std::isfinite(step.value()) || high < low)
+					return 0;
+				// Include an endpoint lost to subtraction or division roundoff (e.g. 0.3 / 0.1).
+				const auto   roundoff = std::numeric_limits<double>::epsilon() * (abs(low) + abs(high));
+				const double steps    = ((high - low + roundoff) / step).value();
+				return steps < std::numeric_limits<int>::max() ? static_cast<int>(steps) + 1 : 0;
+			}
+		};
+	}    // namespace algorithmDetail
+
 	inline namespace topography
 	{
 		/**
@@ -938,9 +971,8 @@ inline namespace coordinates
 		 *				the resolution is different than the source data, it will be interpolated (bi-cubic).
 		 *				White represents the highest elevation in the tile, black represents the lowest.
 		 * @param[in]	tile		pointer to the tile to generate an image of.
-		 * @param[in]	resolution	angular resolution for each pixel, in degrees. If you want to use
-		 *				the dted tile resolution for the image resolution, set this value to
-		 *				`tile->metadata().latitudeResolution()`.
+		 * @param[in]	resolution	angular resolution for each pixel, in degrees. Zero selects the
+		 *				tile's native spacing on each axis.
 		 * @returns		2D vector of bytes, representing a monochrome image.
 		 */
 		inline std::vector<std::vector<int8_t>> image(const AbstractTile* tile, degrees<> resolution)
@@ -950,10 +982,8 @@ inline namespace coordinates
 				return {};
 			}
 
-			const auto metadata = tile->metadata();
-			const auto north = metadata.northeastLatitude(), west = metadata.southwestLongitude();
-			const int  width  = ((north - metadata.southwestLatitude()) / resolution).to<int>() + 1;
-			const int  height = ((metadata.northeastLongitude() - west) / resolution).to<int>() + 1;
+			const algorithmDetail::TerrainGrid grid(tile->metadata(), resolution);
+			const int width = grid.width, height = grid.height;
 			if (height <= 0 || width <= 0)
 				return {};
 
@@ -970,14 +1000,13 @@ inline namespace coordinates
 			        height,
 			        [&](std::size_t row)
 			        {
-				        const degrees lat(north - resolution * static_cast<int>(row));
+				        const degrees lat = grid.latitude(static_cast<int>(row));
 				        auto&         samples = elevations[row];
 				        samples.resize(width);
 				        int low = std::numeric_limits<int>::max(), high = std::numeric_limits<int>::lowest();
 				        for (int col = 0; col < width; ++col)
 				        {
-					        const degrees lon(west + resolution * col);
-					        const int     sample = tile->elevation(lat, lon).to<int>();
+					        const int sample = tile->elevation(lat, grid.longitude(col)).to<int>();
 					        samples[col]         = sample;
 					        low                  = std::min(low, sample);
 					        high                 = std::max(high, sample);
@@ -1040,21 +1069,15 @@ inline namespace coordinates
 				return 0.00005156_m;
 		}
 
-		/// Per-cell hillshade computation: the ESRI slope/aspect/shade math for one sample point, over its 3x3
-		/// elevation window. A `constexpr`-marked free function of its inputs — no captures, no threading — so it is
-		/// compile-time-provable where its operations are constant-evaluable and runs normally otherwise (the trig
-		/// is `units`' runtime trig). Extracting it out of the threaded row lambda keeps that lambda a plain runtime
-		/// callable: it merely calls this function, so it is never promoted to an immediate (`consteval`) function by
-		/// a `consteval` `units` construct in the math, which would make it uninvocable through the thread pool.
-		/// za..zi are the 3x3 elevation window (zd/zf flank the center; the center elevation is unused, matching the
-		/// ESRI kernel), `cellSize` the ground sample distance, `zenith_r`/`azimuth_r` the sun geometry.
+		/// ESRI hillshade over a 3x3 elevation window, with separate column and row spacing.
+		/// zd and zf flank the unused center elevation.
 		inline uint8_t hillshadeCell(meters<> za, meters<> zb, meters<> zc,
 		                             meters<> zd, meters<> zf,
 		                             meters<> zg, meters<> zh, meters<> zi,
-		                             meters<> cellSize, radians<> zenith_r, radians<> azimuth_r)
+		                             meters<> cellWidth, meters<> cellHeight, radians<> zenith_r, radians<> azimuth_r)
 		{
-			const dimensionless<> dz_dx((zc + 2 * zf + zi - (za + 2 * zd + zg)) / (8 * cellSize));
-			const dimensionless<> dz_dy((zg + 2 * zh + zi - (za + 2 * zb + zc)) / (8 * cellSize));
+			const dimensionless<> dz_dx((zc + 2 * zf + zi - (za + 2 * zd + zg)) / (8 * cellWidth));
+			const dimensionless<> dz_dy((zg + 2 * zh + zi - (za + 2 * zb + zc)) / (8 * cellHeight));
 
 			const dimensionless<> slope = atan(sqrt(std::pow(dz_dx, 2.0) + std::pow(dz_dy, 2.0)));
 			dimensionless<>       aspect = 0.0;
@@ -1081,19 +1104,24 @@ inline namespace coordinates
 			                                         (sin(zenith_r.value()) * sin(slope.value()) * cos(azimuth_r.value() - aspect.value())))));
 		}
 
+		inline uint8_t hillshadeCell(meters<> za, meters<> zb, meters<> zc,
+		                             meters<> zd, meters<> zf,
+		                             meters<> zg, meters<> zh, meters<> zi,
+		                             meters<> cellSize, radians<> zenith_r, radians<> azimuth_r)
+		{
+			return hillshadeCell(za, zb, zc, zd, zf, zg, zh, zi, cellSize, cellSize, zenith_r, azimuth_r);
+		}
+
+		/// Zero resolution selects the tile's native angular spacing on each axis.
 		inline std::vector<std::vector<uint8_t>>
 		hillshade(const AbstractTile* tile, degrees<> resolution = 0.0_deg, const degrees<> sunAltitude = 45.0_deg, const degrees<> sunAzimuth = 315.0_deg)
 		{
 			// see: http://edndoc.esri.com/arcobjects/9.2/net/shared/geoprocessing/spatial_analyst_tools/how_hillshade_works.htm
-			if (resolution == 0_deg)
-			{
-				resolution = tile->metadata().latitudeResolution();
-			}
+			if (tile == nullptr)
+				return {};
 
-			const auto metadata = tile->metadata();
-			const auto north = metadata.northeastLatitude(), west = metadata.southwestLongitude();
-			const int  width  = ((north - metadata.southwestLatitude()) / resolution).to<int>() + 1;
-			const int  height = ((metadata.northeastLongitude() - west) / resolution).to<int>() + 1;
+			const algorithmDetail::TerrainGrid grid(tile->metadata(), resolution);
+			const int width = grid.width, height = grid.height;
 			if (width <= 0 || height <= 0)
 				return {};
 			std::vector<std::vector<uint8_t>> shade(height, std::vector<uint8_t>(width));
@@ -1103,8 +1131,9 @@ inline namespace coordinates
 			const radians azimuth_r = 360.0_deg - sunAzimuth + 90.0_deg;
 			const radians zenith_r  = 90.0_deg - sunAltitude;
 
-			// aprrox cellsize
-			meters cellSize((1.0_nmi / 60) * resolution.convert<arcseconds>().to<long double>());
+			// Retain the nominal scale of one nautical mile per arcminute on both axes.
+			const meters<> cellWidth  = 1.0_nmi * grid.dx.convert<arcminutes>().value();
+			const meters<> cellHeight = 1.0_nmi * grid.dy.convert<arcminutes>().value();
 
 			// Only the interior rows have a full 3x3 neighbourhood.
 			algorithmDetail::parallelRows(
@@ -1112,33 +1141,23 @@ inline namespace coordinates
 			        [&](std::size_t index)
 			        {
 				        const auto    row = static_cast<int>(index) + 1;
-				        const degrees lat(north - resolution * row);
-				        // Adjacent 3x3 windows overlap. Reuse the two outer rows only when
-				        // the original floating point sample coordinates are exactly identical.
-				        const degrees above = lat + resolution, below = lat - resolution;
-				        degrees       previous = west, previousRight = west;
-				        meters<>      previousB{}, previousC{}, previousH{}, previousI{};
+				        const degrees above = grid.latitude(row - 1), lat = grid.latitude(row), below = grid.latitude(row + 1);
+				        // Each grid index has one coordinate, so adjacent windows share two columns.
+				        degrees left = grid.longitude(0), lon = grid.longitude(1);
+				        auto    za = tile->elevation(above, left), zb = tile->elevation(above, lon);
+				        auto    zg = tile->elevation(below, left), zh = tile->elevation(below, lon);
 				        for (int col = 1; col < width - 1; ++col)
 				        {
-					        const degrees lon  = west + resolution * col;
-					        const degrees left = lon - resolution, right = lon + resolution;
-					        const bool    reuseLeft   = col > 1 && left.value() == previous.value();
-					        const bool    reuseMiddle = col > 1 && lon.value() == previousRight.value();
-					        const auto    za          = reuseLeft ? previousB : tile->elevation(above, left);
-					        const auto    zb          = reuseMiddle ? previousC : tile->elevation(above, lon);
-					        const auto    zc          = tile->elevation(above, right);
-					        const auto    zd          = tile->elevation(lat, left);
-					        const auto    zf          = tile->elevation(lat, right);
-					        const auto    zg          = reuseLeft ? previousH : tile->elevation(below, left);
-					        const auto    zh          = reuseMiddle ? previousI : tile->elevation(below, lon);
-					        const auto    zi          = tile->elevation(below, right);
-					        previous                  = lon;
-					        previousRight             = right;
-					        previousB                 = zb;
-					        previousC                 = zc;
-					        previousH                 = zh;
-					        previousI                 = zi;
-					        shade[row][col]           = hillshadeCell(za, zb, zc, zd, zf, zg, zh, zi, cellSize, zenith_r, azimuth_r);
+					        const degrees right = grid.longitude(col + 1);
+					        const auto    zc = tile->elevation(above, right), zi = tile->elevation(below, right);
+					        const auto    zd = tile->elevation(lat, left), zf = tile->elevation(lat, right);
+					        shade[row][col] = hillshadeCell(za, zb, zc, zd, zf, zg, zh, zi, cellWidth, cellHeight, zenith_r, azimuth_r);
+					        left = lon;
+					        lon  = right;
+					        za   = zb;
+					        zb   = zc;
+					        zg   = zh;
+					        zh   = zi;
 				        }
 			        },
 			        1 + 127 / width);

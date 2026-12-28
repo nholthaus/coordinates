@@ -95,8 +95,10 @@ inline namespace coordinates
 					throw std::invalid_argument("HillshadeCanvas: tile is null");
 
 				const auto shade = coordinates::hillshade(tile, resolution);
+				if (shade.empty())
+					throw std::invalid_argument("HillshadeCanvas: invalid tile bounds or resolution");
 				m_rows           = static_cast<int>(shade.size());
-				m_columns        = m_rows > 0 ? static_cast<int>(shade[0].size()) : 0;
+				m_columns        = static_cast<int>(shade.front().size());
 
 				m_southwestLatitude  = m_meta.southwestLatitude();
 				m_northeastLatitude  = m_meta.northeastLatitude();
@@ -183,10 +185,10 @@ inline namespace coordinates
 			//  ----------------------------------------------------------------------------
 			[[nodiscard]] units::length::meters<> elevationAt(const AbstractTile* tile, int row, int column) const
 			{
-				const units::dimensionless<> rowFraction = units::dimensionless<>(static_cast<double>(row) / (m_rows - 1));
-				const units::dimensionless<> colFraction = units::dimensionless<>(static_cast<double>(column) / (m_columns - 1));
-				const units::angle::degrees<> lat = m_northeastLatitude - (m_northeastLatitude - m_southwestLatitude) * rowFraction;
-				const units::angle::degrees<> lon = m_southwestLongitude + (m_northeastLongitude - m_southwestLongitude) * colFraction;
+				const double rowFraction = static_cast<double>(row) / std::max(1, m_rows - 1);
+				const double colFraction = static_cast<double>(column) / std::max(1, m_columns - 1);
+				const degrees<> lat(std::lerp(m_northeastLatitude.value(), m_southwestLatitude.value(), rowFraction));
+				const degrees<> lon(std::lerp(m_southwestLongitude.value(), m_northeastLongitude.value(), colFraction));
 				return tile->elevation(lat, lon);
 			}
 

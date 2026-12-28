@@ -72,7 +72,7 @@ DTEDTileManager::DTEDTileManager() : m_numTiles(0)
 
 	m_numTiles = tiles.size();
 
-	const std::regex rx(R"(.*[/\\]([WwEe])(\d{1,3})[/\\_]([NnSs])(\d{1,3})\.dt([0-2]))");
+	const std::regex rx(R"(.*[/\\]([WwEe])(\d{1,3})[/\\_]([NnSs])(\d{1,3})\.[Dd][Tt]([0-2]))");
 
 	for (const auto& p : tiles)
 	{
@@ -88,6 +88,10 @@ DTEDTileManager::DTEDTileManager() : m_numTiles(0)
 		units::degrees latitude(std::stod(m[4].str()));
 		if (m[3].str() == "S" || m[3].str() == "s")
 			latitude = -1 * latitude;
+
+		// A filename identifies the southwest corner of a one-degree cell.
+		if (latitude < -90_deg || latitude >= 90_deg || longitude < -180_deg || longitude >= 180_deg)
+			continue;
 
 		const int level = (m[5].str().empty()) ? -1 : (m[5].str()[0] - '0');
 		const size_t idx = indexFromLatLon(latitude, longitude);
