@@ -34,6 +34,7 @@
 //	INCLUDES
 //------------------------
 
+#include <limits>
 #include <type_traits>
 #include <units.h>
 #include <utility>
@@ -333,19 +334,62 @@ inline namespace coordinates
 				auto b  = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::b();
 				auto e2 = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::e2();
 
-				auto epsilon = e2 / (1.0 - e2);
-				auto p       = sqrt(pow<2>(X) + pow<2>(Y));
-				auto q       = atan2((Z * a), (p * b));
+				// Longitude is arbitrary on the polar axis. At the centre choose the equatorial
+				// representation, which maps back to (0, 0, 0) with height -a.
+				if (X.raw() == 0 && Y.raw() == 0)
+				{
+					if (Z.raw() == 0)
+						return {0_deg, 0_deg, -a};
+					return {Z.raw() < 0 ? -90_deg : 90_deg, 0_deg, abs(Z) - b};
+				}
 
-				auto phi    = atan2((Z + epsilon * b * pow<3>(sin(q))), (p - e2 * a * pow<3>(cos(q))));
-				auto lambda = atan2(Y, X);
-				auto v      = a / sqrt(1.0 - e2 * pow<2>(sin(phi)));
-				auto h      = (p / (cos(phi))) - v;
+				const auto p = hypot(X, Y);
+				if (Z.raw() == 0)
+					return {0_deg, atan2(Y, X), p - a};
 
-				auto      lat_deg(phi);
-				degrees<> lon_deg(lambda);    // atan2 already yields (-180, 180]
+				const auto phi = latitude(p, Z, a, b, e2);
 
-				return tuple_type(lat_deg, lon_deg, h);
+				// Use the better-conditioned component of the normal, including near either pole.
+				const auto s = sin(phi);
+				const auto c = cos(phi);
+				const auto v = a / sqrt(1.0 - e2 * pow<2>(s));
+				const auto h = abs(s) > abs(c) ? Z / s - v * (1.0 - e2) : p / c - v;
+				return {phi, atan2(Y, X), h};
+			}
+
+		private:
+			[[nodiscard]] static radians<> latitude(meters<> p, meters<> Z, meters<> a, meters<> b, dimensionless<> e2)
+			{
+				// Deep inside the ellipsoid the short surface approximation can select the wrong
+				// normal. Bracket the normal in the hemisphere of Z, where the residual changes sign.
+				if (p < a * 0.5 && abs(Z) < b * 0.5)
+				{
+					radians<> lo = 0_deg;
+					radians<> hi = 90_deg;
+					for (int i = 0; i <= std::numeric_limits<double>::digits; ++i)
+					{
+						const auto mid = (lo + hi) * 0.5;
+						const auto s   = sin(mid);
+						const auto c   = cos(mid);
+						const auto v   = a / sqrt(1.0 - e2 * pow<2>(s));
+						if (p * s < (abs(Z) + e2 * v * s) * c)
+							lo = mid;
+						else
+							hi = mid;
+					}
+					return Z.raw() < 0 ? -hi : hi;
+				}
+
+				// Refine the reduced latitude once for points far above the ellipsoid. Carry its
+				// sine and cosine as a normalized pair, avoiding a trig round trip at each step.
+				const auto normal = [&](meters<> z, meters<> r)
+				{
+					const auto d = hypot(z, r);
+					return std::pair{Z + e2 / (1.0 - e2) * b * pow<3>(z / d), p - e2 * a * pow<3>(r / d)};
+				};
+				const auto [z0, r0] = normal(Z, p * (b / a));
+				const auto [z1, r1] = normal(z0 * (b / a), r0);
+				return atan2(z1, r1);
 			}
 		};
 
@@ -389,11 +433,11 @@ inline namespace coordinates
 		 * @brief		East-North-Up frame of reference
 		 * @details
 		 */
-		template<class HorizontalDatum>
-		struct ENUFrame : frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>
+		template<class Datum>
+		struct ENUFrame : frameOfReference<Datum, ECEFFrame<ecef_horizontal_datum_t<Datum>>, CartesianTuple>
 		{
-			using tuple_type      = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>::tuple_type;
-			using base_tuple_type = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>::base_frame_type::tuple_type;
+			using tuple_type      = CartesianTuple;
+			using base_tuple_type = CartesianTuple;
 
 			/// A free vector changes basis without translating either endpoint.
 			/// https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
@@ -423,17 +467,28 @@ inline namespace coordinates
 			template<class... Args>
 			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args...)
 			{
-				return Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin) + rotateToECEF(point, f);
+				return originECEF(f) + rotateToECEF(point, f);
 			}
 
 			template<class... Args>
 			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args...)
 			{
-				const auto origin = Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin);
+				const auto origin = originECEF(f);
 				// Compare stored components before a fused multiply-subtract can retain a residual.
 				if (point.x().raw() == origin.x().raw() && point.y().raw() == origin.y().raw() && point.z().raw() == origin.z().raw())
 					return {};
 				return rotateFromECEF(point - origin, f);
+			}
+
+		private:
+			/// Only the point translation needs an ellipsoid height. Keep the stored origin in its own datum.
+			[[nodiscard]] static base_tuple_type originECEF(const FrameData& f)
+			{
+				using Ellipsoidal = Geodetic2DFrame<ecef_horizontal_datum_t<Datum>>;
+				if constexpr (traits::is_datum<Datum>)
+					return Ellipsoidal::convertToBaseFrame(Geodetic3DFrame<Datum>::convertToBaseFrame(f.origin));
+				else
+					return Ellipsoidal::convertToBaseFrame(f.origin);
 			}
 		};
 
@@ -774,6 +829,18 @@ inline namespace coordinates
 				using type = typename frame_traits<U>::base_frame_type;
 			};
 
+			/// A body attached to a tangent frame depends on that frame's origin too.
+			template<class Frame>
+			consteval bool usesLocalOrigin()
+			{
+				if constexpr (is_local_frame<Frame>)
+					return true;
+				else if constexpr (is_base_frame<Frame>)
+					return false;
+				else
+					return usesLocalOrigin<typename frame_parent<Frame>::type>();
+			}
+
 			/// Depth of a node above the graph root, generic over a `Parent` accessor. A node is the root when
 			/// its parent is itself; otherwise the depth is one more than its parent's. Written as two partial
 			/// specializations (root vs non-root) rather than one recursive initializer: MSVC cannot resolve a
@@ -962,6 +1029,21 @@ inline namespace coordinates
 	convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom, const FrameDataTo& frameDataTo)
 	{
 		using IntermediateFrame = least_common_ancestor<FrameFrom, FrameTo>::type;
+
+		// A shared local frame type need not share an origin. Only the horizontal ECEF
+		// frame is common in that case, even for an ENU-to-ENU conversion.
+		if constexpr (traits::detail::usesLocalOrigin<IntermediateFrame>())
+		{
+			const FrameData& from = frameDataFrom;
+			const FrameData& to   = frameDataTo;
+			if (from.origin != to.origin)
+			{
+				using Datum = typename frame_traits<IntermediateFrame>::datum_type;
+				using Ecef  = coordinateFrames::ECEFFrame<ecef_horizontal_datum_t<Datum>>;
+				const auto xyz = dispatchers::convertToBase<FrameFrom, Ecef>(p, frameDataFrom);
+				return dispatchers::convertFromBase<Ecef, FrameTo>(xyz, frameDataTo);
+			}
+		}
 
 		auto toIntermediate = dispatchers::convertToBase<FrameFrom, IntermediateFrame>(p, frameDataFrom);
 

@@ -154,6 +154,7 @@ inline namespace coordinates
 		constexpr Coordinate(slot_type<0> c0, slot_type<1> c1, slot_type<2> c2, degrees<> latitude0, degrees<> longitude0, meters<> altitude0, years<> dateOfObservation = datum_type::epoch())
 		    : m_point(c0, c1, c2)
 		    , m_frameData(SphericalTuple(latitude0, longitude0, altitude0), dateOfObservation)
+		    , m_hasOrigin(true)
 		{
 		}
 
@@ -163,6 +164,7 @@ inline namespace coordinates
 		constexpr Coordinate(slot_type<0> c0, slot_type<1> c1, slot_type<2> c2, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
 		    : m_point(c0, c1, c2)
 		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
+		    , m_hasOrigin(true)
 		{
 		}
 
@@ -172,6 +174,7 @@ inline namespace coordinates
 		constexpr Coordinate(const Tuple& point, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
 		    : m_point(point)
 		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
+		    , m_hasOrigin(true)
 		{
 		}
 
@@ -183,10 +186,9 @@ inline namespace coordinates
 		Coordinate(const SourcePoint& point, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
 		    : m_point{}
 		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
+		    , m_hasOrigin(true)
 		{
-			assignReprojecting(point);
-			// Re-projection may adopt the source's date; the caller pinned origin + date here, so restore them.
-			m_frameData = frame_data_type(local_origin_type(origin).point(), dateOfObservation);
+			project(point);
 		}
 
 		/// The zero local coordinate at a given geodetic origin and an optional date. Takes exactly the
@@ -197,6 +199,7 @@ inline namespace coordinates
 		explicit constexpr Coordinate(const local_origin_type& origin, years<> dateOfObservation = datum_type::epoch())
 		    : m_point{}
 		    , m_frameData(origin.point(), dateOfObservation)
+		    , m_hasOrigin(true)
 		{
 		}
 
@@ -214,10 +217,11 @@ inline namespace coordinates
 				return *this;
 			if constexpr (traits::is_local_frame<Frame>)
 			{
-				if (m_frameData.origin == NULL_ORIGIN || m_frameData.origin == other.m_frameData.origin)
+				if (!m_hasOrigin || m_frameData.origin == other.m_frameData.origin)
 				{
 					m_point     = other.m_point;
 					m_frameData = other.m_frameData;
+					m_hasOrigin = m_hasOrigin || other.m_hasOrigin;
 					return *this;
 				}
 				return assignReprojecting(other);
@@ -230,7 +234,7 @@ inline namespace coordinates
 			}
 		}
 
-		constexpr Coordinate& operator=(Coordinate&& other) noexcept
+		constexpr Coordinate& operator=(Coordinate&& other) noexcept(!traits::is_local_frame<Frame>)
 		{
 			*this = static_cast<const Coordinate&>(other);
 			return *this;
@@ -255,48 +259,58 @@ inline namespace coordinates
 		}
 
 	private:
-		/// The one conversion implementation, shared by the converting assignment and the local-frame copy
-		/// assignment. A global frame (ECEF, geodetic) converts in one hop. A local (origin-carrying) frame
-		/// adopts the source's origin only if it has none of its own, then takes a closed-form shortcut when
-		/// `convert_fast_path` provides one for the source/destination frame pair (e.g. the NED<->ENU axis
-		/// swap), else routes through an ECEF intermediate at this coordinate's origin.
+		/// Assignment adopts the source date. An unanchored local destination also inherits
+		/// the physical origin, expressed in the destination datum.
 		template<class P>
 		    requires(traits::is_point<P>)
 		Coordinate& assignReprojecting(const P& point)
 		{
 			if constexpr (traits::is_local_frame<Frame>)
 			{
-				// Adopt the source's origin only if this coordinate has no origin of its own yet.
-				if (m_frameData.origin == NULL_ORIGIN)
-					m_frameData = point.frameData();
+				if (!m_hasOrigin)
+				{
+					using SourceFrame = typename traits::point_traits<P>::reference_frame;
+					using SourceDatum = typename traits::frame_traits<SourceFrame>::datum_type;
+					auto data = point.frameData();
+					if constexpr (traits::is_local_frame<SourceFrame> && !std::same_as<SourceDatum, datum_type>
+					              && traits::is_datum<SourceDatum> && traits::is_datum<datum_type>)
+					{
+						const PositionGeodetic<SourceDatum> origin(data.origin, data.date);
+						data.origin = local_origin_type(origin).point();
+					}
+					setFrameData(std::move(data));
+					if constexpr (traits::is_local_frame<SourceFrame> && requires { point.hasOrigin(); })
+						m_hasOrigin = point.hasOrigin();
+				}
 				else
 					m_frameData.date = point.frameData().date;
+			}
+			else
+				m_frameData = point.frameData();
 
+			project(point);
+			return *this;
+		}
+
+		/// Project into the selected origin and date without overwriting either one.
+		template<traits::is_point P>
+		void project(const P& point)
+		{
+			if constexpr (traits::is_local_frame<Frame>)
+			{
 				using SourceFrame = typename traits::point_traits<P>::reference_frame;
 				using FastPath    = traits::convert_fast_path<SourceFrame, Frame>;
 				if constexpr (FastPath::has_shortcut)
 				{
 					if (point.frameData().origin == m_frameData.origin)
 					{
-						m_point = FastPath::apply(point.point());
-						return *this;
+						const auto [x, y, z] = FastPath::apply(point.point());
+						setPoint(x, y, z);
+						return;
 					}
 				}
-
-				// General path: convert through an ECEF intermediate at this coordinate's date. A local frame's
-				// datum_type is its horizontal datum, so the intermediate is `ECEFFrame<datum_type>`.
-				using ecef_type = Coordinate<coordinateFrames::ECEFFrame<datum_type>, CartesianTuple>;
-				ecef_type intermediate;
-				intermediate.setFrameData(frame_data_type(m_frameData.date));
-				convert(point, intermediate);
-				convert(intermediate, *this);
 			}
-			else
-			{
-				m_frameData = point.frameData();
-				convert(point, *this);
-			}
-			return *this;
+			convert(point, *this);
 		}
 
 		/// The components of `p` expressed in THIS coordinate's frame. For a local frame with a different
@@ -338,8 +352,13 @@ inline namespace coordinates
 		    requires(sizeof...(Components) == std::tuple_size_v<Tuple>)
 		constexpr void setPoint(Components... components) { m_point = Tuple(std::move(components)...); }
 
-		constexpr void setFrameData(const frame_data_type& frameData) { m_frameData = frameData; }
-		constexpr void setFrameData(frame_data_type&& frameData) { m_frameData = std::move(frameData); }
+		constexpr void setFrameData(const frame_data_type& frameData) { setFrameData(frame_data_type(frameData)); }
+		constexpr void setFrameData(frame_data_type&& frameData)
+		{
+			m_frameData = std::move(frameData);
+			if constexpr (traits::is_local_frame<Frame>)
+				m_hasOrigin = true;
+		}
 
 		//////////////////////////////////////////////////////////////////////////
 		//		ACCESSORS (frame-agnostic)
@@ -347,6 +366,9 @@ inline namespace coordinates
 
 		/// Date of observation (relevant only when converting between datums).
 		[[nodiscard]] constexpr years<> date() const { return m_frameData.date; }
+
+		/// Has the local origin been supplied or inherited, including an explicit (0, 0, 0)?
+		[[nodiscard]] constexpr bool hasOrigin() const requires(traits::is_local_frame<Frame>) { return m_hasOrigin; }
 
 		/// The geodetic origin this local (tangent) frame's axes are pinned to.
 		template<class Frame_ = Frame>
@@ -359,12 +381,10 @@ inline namespace coordinates
 		    requires(traits::is_local_frame<Frame_>)
 		void setOrigin(const local_origin_type& origin)
 		{
-			using ecef_type = Coordinate<coordinateFrames::ECEFFrame<datum_type>, CartesianTuple>;
-			ecef_type intermediate;
-			intermediate.setFrameData(m_frameData);
-			convert(*this, intermediate);
+			Coordinate moved(*this, origin, date());
+			m_point = std::move(moved.m_point);
 			m_frameData.origin = origin.point();
-			convert(intermediate, *this);
+			m_hasOrigin = true;
 		}
 
 		//////////////////////////////////////////////////////////////////////////
@@ -516,6 +536,15 @@ inline namespace coordinates
 	private:
 		Tuple           m_point;        ///< the frame's tuple value (the storage, uniform across frames)
 		frame_data_type m_frameData;    ///< ancillary frame data (origin, orientation, date)
+
+		// (0 deg, 0 deg, 0 m) is a valid anchor. Only local positions need this bit of state.
+		struct NoOrigin {};
+#if __has_cpp_attribute(msvc::no_unique_address)
+		[[msvc::no_unique_address]]
+#else
+		[[no_unique_address]]
+#endif
+		std::conditional_t<traits::is_local_frame<Frame>, bool, NoOrigin> m_hasOrigin{};
 	};
 }    // namespace coordinates
 

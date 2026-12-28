@@ -129,6 +129,58 @@ namespace
 		EXPECT_UNITS_NEAR(0_m, coordinates::convertFromEllipsoidHeight<coordinates::topography::DTED>(41.87917_deg, -87.62917_deg, 157.056_m), 5.0e-4_m);
 	}
 
+	TEST_F(VerticalDatumTest, localOriginsUseTheDeclaredHeightReference)
+	{
+		using namespace coordinates;
+		using D = datums::NAD83_NAVD88;
+		using XYZ = PositionECEF<D>;
+		static_assert(std::is_same_v<typename ENUFrame<D>::base_frame_type, typename XYZ::reference_frame>);
+
+		// Independent VDatum value for the Chicago point used above.
+		const PositionGeodetic<D> anchor(41.87917_deg, -87.62917_deg, 0_m);
+		const XYZ expected(PositionGeodetic<datums::NAD83>(41.87917_deg, -87.62917_deg, -33.5841_m));
+		const XYZ actual(anchor);
+		const auto check = [&]<class Local>(const Local& zero)
+		{
+			const XYZ xyz(zero);
+			EXPECT_UNITS_NEAR(expected.x(), xyz.x(), 1.5e-4_m);
+			EXPECT_UNITS_NEAR(expected.y(), xyz.y(), 1.5e-4_m);
+			EXPECT_UNITS_NEAR(expected.z(), xyz.z(), 1.5e-4_m);
+			EXPECT_EQ(zero.point(), Local(actual, anchor).point());
+			EXPECT_UNITS_EQ(0_m, zero.origin().altitude());
+		};
+		check(PositionENU<D>(anchor));
+		check(PositionNED<D>(anchor));
+		check(PositionAER<D>(anchor));
+	}
+
+	TEST_F(VerticalDatumTest, equalNumbersOnDifferentDatumsAreDifferentOrigins)
+	{
+		using namespace coordinates;
+		struct RaisedGeoid
+		{
+			using reference_ellipsoid = ellipsoids::WGS84;
+			static meters<> undulation(degrees<>, degrees<>) { return 32_m; }
+		};
+		using Raised = Datum<horizontalDatums::WGS84_G1674, RaisedGeoid>;
+		const PositionGeodetic<Raised> raised(0_deg, 90_deg, 10_m);
+		const LLA ellipsoidal(0_deg, 90_deg, 10_m);
+		const PositionENU<Raised> enu(0_m, 0_m, 5_m, raised);
+		const PositionNED<Raised> ned(0_m, 0_m, -5_m, raised);
+
+		// A same-datum axis swap would lose the entire 32 m separation here.
+		EXPECT_UNITS_NEAR(-37_m, NED(enu, ellipsoidal).down(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(37_m, ENU(ned, ellipsoidal).up(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(37_m, AER(enu, ellipsoidal).range(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(37_m, AER(ned, ellipsoidal).range(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(6378184_m, ECEF(enu).y(), 1.0e-8_m);
+
+		// With no destination anchor, carry the physical origin across the datum change.
+		const NED inherited(enu);
+		EXPECT_UNITS_NEAR(42_m, inherited.origin().altitude(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(-5_m, inherited.down(), 1.0e-8_m);
+	}
+
 	// The README-advertised height accessors on a geodetic position. A position on a geoid-referenced datum
 	// stores an orthometric height; toEllipsoidHeight() adds the undulation, toOrthometricHeight() returns it
 	// unchanged. The results are tagged so an HAE and an MSL height can never be silently interchanged.

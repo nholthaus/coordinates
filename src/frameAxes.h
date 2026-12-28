@@ -149,8 +149,8 @@ inline namespace coordinates
 		};
 
 		/// NED -> ENU: pure axis swap `(N,E,D) -> (E,N,-D)`.
-		template<class D0, class D1>
-		struct convert_fast_path<coordinateFrames::NEDFrame<D0>, coordinateFrames::ENUFrame<D1>>
+		template<class Datum>
+		struct convert_fast_path<coordinateFrames::NEDFrame<Datum>, coordinateFrames::ENUFrame<Datum>>
 		{
 			static constexpr bool has_shortcut = true;
 			static CartesianTuple apply(const CartesianTuple& ned) noexcept
@@ -160,8 +160,8 @@ inline namespace coordinates
 		};
 
 		/// ENU -> NED: pure axis swap `(E,N,U) -> (N,E,-U)`.
-		template<class D0, class D1>
-		struct convert_fast_path<coordinateFrames::ENUFrame<D0>, coordinateFrames::NEDFrame<D1>>
+		template<class Datum>
+		struct convert_fast_path<coordinateFrames::ENUFrame<Datum>, coordinateFrames::NEDFrame<Datum>>
 		{
 			static constexpr bool has_shortcut = true;
 			static CartesianTuple apply(const CartesianTuple& enu) noexcept
@@ -192,8 +192,8 @@ inline namespace coordinates
 		}    // namespace detail
 
 		/// ENU -> AER: direct look-angle trig `(E,N,U) -> (az,el,range)`.
-		template<class D0, class D1>
-		struct convert_fast_path<coordinateFrames::ENUFrame<D0>, coordinateFrames::AERFrame<D1>>
+		template<class Datum>
+		struct convert_fast_path<coordinateFrames::ENUFrame<Datum>, coordinateFrames::AERFrame<Datum>>
 		{
 			static constexpr bool has_shortcut = true;
 			static SphericalTuple apply(const CartesianTuple& enu) noexcept
@@ -203,8 +203,8 @@ inline namespace coordinates
 		};
 
 		/// NED -> AER: direct look-angle trig `(N,E,D) -> (az,el,range)` with `U = -D`.
-		template<class D0, class D1>
-		struct convert_fast_path<coordinateFrames::NEDFrame<D0>, coordinateFrames::AERFrame<D1>>
+		template<class Datum>
+		struct convert_fast_path<coordinateFrames::NEDFrame<Datum>, coordinateFrames::AERFrame<Datum>>
 		{
 			static constexpr bool has_shortcut = true;
 			static SphericalTuple apply(const CartesianTuple& ned) noexcept

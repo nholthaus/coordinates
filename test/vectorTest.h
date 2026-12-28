@@ -43,19 +43,14 @@ TEST_F(VectorTest, AERToECEFValidatedReference)
 	//  - Elevation from local horizontal, positive up
 	//  - Right-handed ENU frame, then rotated to ECEF
 	//
-	// Origin: WGS84, lat = 34°, lon = -118°
-	// az = 123°, el = 17°
-	//
-	// Validated reference (see derivation below):
-	// vECEF ≈ [ +0.2923717051744461,
-	//            +0.8020246528124292,
-	//            -0.5208408994679886 ]
+	// At the equator on the prime meridian, ECEF (X,Y,Z) is local (Up,East,North).
+	// For unit range this is (sin(el), cos(el) sin(az), cos(el) cos(az)).
 
 	auto vENU = VectorENU<WGS84_G1674>::fromAER(degrees<double>{123}, degrees<double>{17}, origin);
 
 	VectorECEF<WGS84_G1674> vECEF = vENU;
 
-	EXPECT_NEAR(vECEF.x().value(), 0.2923717051744461, 1e-12);
+	EXPECT_NEAR(vECEF.x().value(), 0.29237170472273677, 1e-12);
 	EXPECT_NEAR(vECEF.y().value(), 0.8020246528124292, 1e-12);
 	EXPECT_NEAR(vECEF.z().value(), -0.5208408994679886, 1e-12);
 }

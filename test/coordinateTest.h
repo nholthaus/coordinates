@@ -138,6 +138,91 @@ namespace
 		EXPECT_UNITS_NEAR(std::get<2>(legacyNed.point()), std::get<2>(ned.point()), 5.0e-9_m);
 	}
 
+	TEST_F(CoordinateTest, zeroOriginIsAnAnchor)
+	{
+		const LLA zero(0_deg, 0_deg, 0_m);
+		const LLA east(0_deg, 90_deg, 0_m);
+		const ENU source(0_m, 0_m, 5_m, east, 2012_yr);
+		const auto a = ellipsoids::WGS84::a();
+		const auto check = [&](const ENU& p)
+		{
+			EXPECT_EQ(zero.point(), p.frameData().origin);
+			EXPECT_UNITS_NEAR(a + 5_m, p.east(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(0_m, p.north(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(-a, p.up(), 1.0e-8_m);
+		};
+
+		const ENU pinned(source, zero, 2025_yr);
+		check(pinned);
+		EXPECT_UNITS_EQ(2025_yr, pinned.date());
+
+		ENU assigned(zero);
+		EXPECT_TRUE(assigned.hasOrigin());
+		assigned = source;
+		check(assigned);
+		EXPECT_UNITS_EQ(2012_yr, assigned.date());
+
+		ENU converted;
+		converted.setFrameData(FrameData(zero.point(), 2015_yr));
+		convert(source, converted);
+		check(converted);
+		EXPECT_UNITS_EQ(2015_yr, converted.date());
+
+		ENU inherited;
+		inherited = NED{};
+		EXPECT_FALSE(inherited.hasOrigin());
+		inherited = source;
+		EXPECT_TRUE(inherited.hasOrigin());
+		EXPECT_EQ(east.point(), inherited.frameData().origin);
+		EXPECT_EQ(source.point(), inherited.point());
+		inherited.setOrigin(zero);
+		check(inherited);
+
+		const NED swapped(source, zero);
+		EXPECT_UNITS_NEAR(a + 5_m, swapped.east(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(a, swapped.down(), 1.0e-8_m);
+	}
+
+	TEST_F(CoordinateTest, localProjectionPreservesStorageUnits)
+	{
+		const LLA origin(0_deg, 0_deg, 0_m);
+		const PositionNED<Wgs, feet> source(1_ft, 2_ft, 3_ft, origin);
+		const PositionENU<Wgs, feet> swapped(source, origin);
+		EXPECT_UNITS_NEAR(2_ft, swapped.east(), 1.0e-12_ft);
+		EXPECT_UNITS_NEAR(1_ft, swapped.north(), 1.0e-12_ft);
+		EXPECT_UNITS_NEAR(-3_ft, swapped.up(), 1.0e-12_ft);
+
+		const PositionENU<Wgs, feet> moved(source, LLA(0_deg, 0_deg, 10_ft));
+		EXPECT_UNITS_NEAR(2_ft, moved.east(), 1.0e-8_ft);
+		EXPECT_UNITS_NEAR(1_ft, moved.north(), 1.0e-8_ft);
+		EXPECT_UNITS_NEAR(-13_ft, moved.up(), 1.0e-8_ft);
+	}
+
+	TEST_F(CoordinateTest, bodyFrameInheritsItsParentOrigin)
+	{
+		using Mount = BodyFrame<ENUFrame<Wgs>, Offset<1_m, 0_m, 0_m>>;
+		using Point = Coordinate<Mount, CartesianTuple>;
+		Point lhs, rhs;
+		lhs.setFrameData(FrameData(LLA(0_deg, 0_deg, 0_m).point()));
+		rhs.setFrameData(FrameData(LLA(0_deg, 90_deg, 0_m).point()));
+		const auto [east, north, up] = (lhs + rhs).point();
+		const auto a = ellipsoids::WGS84::a();
+		EXPECT_UNITS_NEAR(a - 1_m, east, 1.0e-8_m);
+		EXPECT_UNITS_NEAR(0_m, north, 1.0e-8_m);
+		EXPECT_UNITS_NEAR(-a - 1_m, up, 1.0e-8_m);
+	}
+
+	TEST_F(CoordinateTest, cartesianArithmeticUsesLeftAxes)
+	{
+		const LLA origin(41_deg, -88_deg, 15_m);
+		const NED ned(1_m, 2_m, 3_m, origin);
+		const ENU enu(10_m, 20_m, 30_m, origin);
+		EXPECT_EQ((NED(21_m, 12_m, -27_m, origin).point()), (ned + enu).point());
+		EXPECT_EQ((NED(-19_m, -8_m, 33_m, origin).point()), (ned - enu).point());
+		EXPECT_EQ((ENU(12_m, 21_m, 27_m, origin).point()), (enu + ned).point());
+		EXPECT_EQ((ENU(8_m, 19_m, 33_m, origin).point()), (enu - ned).point());
+	}
+
 	// The frame_axes-driven AxisAccessors mixin gives each frame its named member accessors with the right
 	// (possibly tagged) return type -- ecef.x(), lla.latitude(), aer.azimuth() -- on the ONE Coordinate body.
 	TEST_F(CoordinateTest, namedMemberAccessors)

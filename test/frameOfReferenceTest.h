@@ -432,6 +432,58 @@ namespace
 		EXPECT_NEAR(0.0, std::get<2>(result4).to<double>(), 1.0e-8);
 	}
 
+	TEST_F(FrameConversionTest, polarAxisAndCentre)
+	{
+		// Supply XYZ directly. Forward conversion of 90 degrees can retain a small horizontal radius.
+		const auto b = ellipsoids::WGS84::b();
+		for (const auto sign : {-1.0, 1.0})
+		{
+			for (const auto height : {-25_m, 0_m, 100_m})
+			{
+				const auto [lat, lon, h] = LLA(ECEF(-0.0_m, 0_m, sign * (b + height))).point();
+				EXPECT_UNITS_EQ(sign * 90_deg, lat);
+				EXPECT_UNITS_EQ(0_deg, lon);
+				EXPECT_UNITS_NEAR(height, h, 1.0e-8_m);
+			}
+		}
+
+		const auto [lat, lon, h] = LLA(ECEF(0_m, -0.0_m, 0_m)).point();
+		EXPECT_UNITS_EQ(0_deg, lat);
+		EXPECT_UNITS_EQ(0_deg, lon);
+		EXPECT_UNITS_EQ(-ellipsoids::WGS84::a(), h);
+	}
+
+	TEST_F(FrameConversionTest, deepInteriorReturnsAValidNormal)
+	{
+		// Several normals can intersect. Require the same hemisphere and the original XYZ.
+		for (const auto z : {-10000_m, 10000_m})
+		{
+			const ECEF xyz(20000_m, 0_m, z);
+			const LLA geo(xyz);
+			EXPECT_EQ(z < 0_m, std::get<0>(geo.point()) < 0_deg);
+			EXPECT_UNITS_LE(abs(std::get<0>(geo.point())), 90_deg);
+			const ECEF back(geo);
+			EXPECT_UNITS_NEAR(xyz.x(), back.x(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(xyz.y(), back.y(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(xyz.z(), back.z(), 1.0e-8_m);
+		}
+	}
+
+	TEST_F(FrameConversionTest, nearPolarAndHighAltitudeHeight)
+	{
+		for (const auto latitude : {-89.99999999_deg, -45_deg, 45_deg, 89.99999999_deg})
+		{
+			for (const auto altitude : {-100_m, 100_m, 35786000_m})
+			{
+				const ECEF point(LLA(latitude, 135_deg, altitude));
+				const auto [lat, lon, h] = LLA(point).point();
+				EXPECT_UNITS_NEAR(latitude, lat, 1.0e-12_deg);
+				EXPECT_UNITS_NEAR(135_deg, lon, 1.0e-12_deg);
+				EXPECT_UNITS_NEAR(altitude, h, 1.0e-7_m);
+			}
+		}
+	}
+
 	TEST_F(FrameConversionTest, WGS84_to_NAD83)
 	{
 		// Datum conversions

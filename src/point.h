@@ -273,7 +273,13 @@ inline namespace coordinates
 		        is_convertible_frame<FrameFrom, FrameTo>,
 		        "No known conversions between `FrameFrom` and `FrameTo`. It may be possible to diagnose this error using the least_common_ancestor trait.");
 
-		pointTo.setPoint(convert<FrameFrom, FrameTo>(pointFrom.point(), pointFrom.frameData(), pointTo.frameData()));
+		auto result = convert<FrameFrom, FrameTo>(pointFrom.point(), pointFrom.frameData(), pointTo.frameData());
+		// A Cartesian frame returns a metre Vector3. Construct a differently scaled storage
+		// tuple component by component to avoid chaining two implicit conversions.
+		if constexpr (requires { pointTo.setPoint(std::move(result)); })
+			pointTo.setPoint(std::move(result));
+		else
+			pointTo.setPoint(typename point_traits<PointTo>::tuple_type(std::get<0>(result), std::get<1>(result), std::get<2>(result)));
 	}
 }    // namespace coordinates
 
@@ -375,27 +381,11 @@ PointLhs operator+(const PointLhs& lhs, const PointRhs& rhs)
 {
 	static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
 
-	// convert both points to the nearest frame of reference which is Cartesian.
-	CartesianTuple l;
-	CartesianTuple r;
-
-	// if the frame data is the same, use the nearest cartesian reference
-	if (lhs.frameData() == rhs.frameData())
-	{
-		using LCA = least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-		l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-		r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-	}
-	// otherwise, convert to the lhs reference frame/origin
-	else
-	{
-		using Base = lowest_base_frame<typename point_traits<PointRhs>::reference_frame>::type;
-
-		l                 = lhs.point();
-		auto intermediate = convert<typename point_traits<PointRhs>::reference_frame, Base>(rhs.point(), rhs.frameData(), rhs.frameData());
-		r                 = convert<Base, typename point_traits<PointLhs>::reference_frame>(intermediate, rhs.frameData(), lhs.frameData());
-	}
+	// The result carries the left frame, so both operands must use its axes and origin.
+	using Left  = typename point_traits<PointLhs>::reference_frame;
+	using Right = typename point_traits<PointRhs>::reference_frame;
+	const CartesianTuple l(lhs.point());
+	const auto r = convert<Right, Left>(rhs.point(), rhs.frameData(), lhs.frameData());
 
 	auto x0 = std::get<0>(l);
 	auto y0 = std::get<1>(l);
@@ -419,27 +409,11 @@ PointLhs operator-(const PointLhs& lhs, const PointRhs& rhs)
 {
 	static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
 
-	// convert both points to the nearest frame of reference which is Cartesian.
-	CartesianTuple l;
-	CartesianTuple r;
-
-	// if the frame data is the same, use the nearest cartesian reference
-	if (lhs.frameData() == rhs.frameData())
-	{
-		using LCA = least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-		l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-		r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-	}
-	// otherwise, convert to the lhs reference frame/origin
-	else
-	{
-		using Base = lowest_base_frame<typename point_traits<PointRhs>::reference_frame>::type;
-
-		l                 = lhs.point();
-		auto intermediate = convert<typename point_traits<PointRhs>::reference_frame, Base>(rhs.point(), rhs.frameData(), rhs.frameData());
-		r                 = convert<Base, typename point_traits<PointLhs>::reference_frame>(intermediate, rhs.frameData(), lhs.frameData());
-	}
+	// The result carries the left frame, so both operands must use its axes and origin.
+	using Left  = typename point_traits<PointLhs>::reference_frame;
+	using Right = typename point_traits<PointRhs>::reference_frame;
+	const CartesianTuple l(lhs.point());
+	const auto r = convert<Right, Left>(rhs.point(), rhs.frameData(), lhs.frameData());
 
 	const auto x0 = std::get<0>(l);
 	const auto y0 = std::get<1>(l);
