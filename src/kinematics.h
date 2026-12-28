@@ -112,11 +112,11 @@ inline namespace coordinates
 	///				Earth-fixed frame, produced by moving over the curved ellipsoid.
 	/// @details	In NED, `omega_en = [ vE/(N+h), -vN/(M+h), -vE*tan(phi)/(N+h) ]`, where `M` and `N` are the
 	///				meridian and prime-vertical radii of curvature of the datum's ellipsoid at the geodetic
-	///				latitude, `h` the geodetic height, and `(vN, vE)` the north/east ground-velocity
-	///				components. Returned as an `AngularRateVector` in the NED frame anchored at `position`.
+	///				latitude, `h` the height above the ellipsoid, and `(vN, vE)` the north/east ground-velocity
+	///				components. The NED origin retains the height in the position's datum and its observation date.
 	/// @tparam		GeodeticPoint	a geodetic point type (carries latitude, height, and its datum).
 	/// @param[in]	position	the geodetic position (supplies latitude, height, and the ellipsoid).
-	/// @param[in]	velocityNED	the ground velocity expressed in the local NED frame.
+	/// @param[in]	velocityNED	the ground velocity expressed in the NED axes at `position`.
 	/// @return		omega_en as an NED-frame `AngularRateVector`.
 	//------------------------------------------------------------------------------------------------------
 	template<class GeodeticPoint>
@@ -129,8 +129,9 @@ inline namespace coordinates
 		using RadPerSec  = units::angular_velocity::radians_per_second<>;
 		using meters     = units::length::meters<>;
 
-		const double phi = units::angle::radians<>(units::angle::degrees<>(std::get<0>(position.point()))).value();
-		const meters h   = std::get<2>(position.point());
+		const PositionGeodetic<Datum> origin(position.point(), position.frameData().date);
+		const double phi = origin.latitude().template to<units::angle::radians<>>().value();
+		const meters h   = origin.toEllipsoidHeight().template to<meters>();
 
 		const double a  = Ellipsoid::a().value();
 		const double e2 = Ellipsoid::e2();
@@ -148,7 +149,9 @@ inline namespace coordinates
 		return AngularRateVector<coordinateFrames::NEDFrame<Datum>>(
 		        RadPerSec(vE / Nh),
 		        RadPerSec(-vN / Mh),
-		        RadPerSec(-vE * std::tan(phi) / Nh));
+		        RadPerSec(-vE * std::tan(phi) / Nh),
+		        origin,
+		        origin.date());
 	}
 
 	//------------------------------------------------------------------------------------------------------

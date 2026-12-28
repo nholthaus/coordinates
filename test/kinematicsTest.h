@@ -114,6 +114,35 @@ inline namespace coordinates
 		(void)rps{};
 	}
 
+	TEST_F(KinematicsTest, transportRateUsesEllipsoidHeightAndKeepsLocalFrame)
+	{
+		struct RaisedGeoid
+		{
+			using reference_ellipsoid = ellipsoids::WGS84;
+			static meters<> undulation(degrees<>, degrees<>) { return 32_m; }
+		};
+		using Raised = Datum<WgsH, RaisedGeoid>;
+		const PositionGeodetic<Raised> pos(45_deg, 90_deg, 68_m, 2025.5_yr);
+		const VelocityVector<coordinateFrames::NEDFrame<Raised>> velocity(50_mps, 100_mps, 0_mps, pos);
+		const auto rate = transportRate(pos, velocity);
+
+		// WGS84 radii of curvature at 45 degrees. The height is 100 m above the ellipsoid.
+		const double north = 100.0 / (6388838.290121148 + 100.0);
+		const double east  = -50.0 / (6367381.815619548 + 100.0);
+		const auto [n, e, d] = rate.vector();
+		EXPECT_NEAR(north, n.value(), 1e-15);
+		EXPECT_NEAR(east, e.value(), 1e-15);
+		EXPECT_NEAR(-north, d.value(), 1e-15);
+		EXPECT_EQ(pos.point(), rate.frameData().origin);
+		EXPECT_UNITS_EQ(pos.date(), rate.date());
+
+		// At 90 degrees east the local east axis points along -X. The north and down terms combine along Z.
+		const auto [x, y, z] = EcefW(rate).vector();
+		EXPECT_NEAR(-east, x.value(), 1e-15);
+		EXPECT_NEAR(0.0, y.value(), 1e-15);
+		EXPECT_NEAR(std::sqrt(2.0) * north, z.value(), 1e-15);
+	}
+
 	TEST_F(KinematicsTest, coriolisTerm)
 	{
 		// omega = [0,0,W], v = [vx,0,0]  ->  2*(omega x v) = [0, 2*W*vx, 0].
