@@ -152,8 +152,10 @@ inline namespace coordinates
 			template<class... Args>
 			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...) noexcept
 			{
-				const CartesianTuple shifted = CartesianTuple(point) - Transform::offset();
-				return Transform::rotation().conjugate().rotate(shifted);
+				// Form the rotation first. MSVC 19.52 /O2 can duplicate the shifted X component
+				// into Y when the translated vector is kept alive across rotation construction.
+				const auto inverse = Transform::rotation().conjugate();
+				return inverse.rotate(CartesianTuple(point) - Transform::offset());
 			}
 		};
 	}    // namespace coordinateFrames

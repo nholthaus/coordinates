@@ -47,6 +47,7 @@
 //	INCLUDES
 //------------------------
 
+#include <algorithm>
 #include <array>
 #include <tuple>
 
@@ -119,10 +120,9 @@ inline namespace coordinates
 			/// A copy scaled to unit length; the identity if the quaternion is degenerate (zero norm).
 			constexpr Quaternion normalized() const noexcept
 			{
-				const double n = norm().value();
-				if (n <= 0.0) return identity();
-				const double inv = 1.0 / n;
-				return Quaternion(m_w * inv, m_x * inv, m_y * inv, m_z * inv);
+				const Quaternion q = scaledForRotation();
+				const double inv = 1.0 / q.norm().value();
+				return Quaternion(q.m_w * inv, q.m_x * inv, q.m_y * inv, q.m_z * inv);
 			}
 
 			/// The quaternion conjugate (negated vector part). For a unit quaternion this is the inverse rotation.
@@ -145,9 +145,8 @@ inline namespace coordinates
 
 			/**
 			 * @brief	Rotate a Cartesian vector by this rotation.
-			 * @details	Applies q * v * q^-1 using the optimized cross-product form, so the input need not
-			 *			be a unit quaternion for the direction to be correct (magnitude scales by norm^2 if
-			 *			not unit). Preserves the unit type of the input components.
+			 * @details	Applies q * v * q^-1, preserving length and component units for any finite nonzero
+			 *			quaternion. The zero quaternion acts as the identity, as in `normalized()`.
 			 * @tparam	Vector	any three-component, tuple-protocol type (a `std::tuple<Unit, Unit, Unit>`, a
 			 *					`Vector3<Unit>`, or any type with `std::get` + `std::tuple_element`). The rotated
 			 *					result is returned as the same type, in the same component unit.
@@ -157,19 +156,21 @@ inline namespace coordinates
 			template<class Vector>
 			constexpr Vector rotate(const Vector& v) const noexcept
 			{
+				const Quaternion q = scaledForRotation();
 				const auto vx = std::get<0>(v);
 				const auto vy = std::get<1>(v);
 				const auto vz = std::get<2>(v);
 
-				// t = 2 * cross(q.xyz, v); the quaternion components are dimensionless, so t carries the vector unit.
-				const auto tx = 2.0 * (m_y * vz - m_z * vy);
-				const auto ty = 2.0 * (m_z * vx - m_x * vz);
-				const auto tz = 2.0 * (m_x * vy - m_y * vx);
+				// t = 2 * cross(q.xyz, v) / |q|^2 accounts for the inverse without a square root.
+				const double factor = 2.0 / q.normSquared().value();
+				const auto tx = factor * (q.m_y * vz - q.m_z * vy);
+				const auto ty = factor * (q.m_z * vx - q.m_x * vz);
+				const auto tz = factor * (q.m_x * vy - q.m_y * vx);
 
 				// v' = v + qw * t + cross(q.xyz, t)
-				return Vector(vx + m_w * tx + (m_y * tz - m_z * ty),
-				              vy + m_w * ty + (m_z * tx - m_x * tz),
-				              vz + m_w * tz + (m_x * ty - m_y * tx));
+				return Vector(vx + q.m_w * tx + (q.m_y * tz - q.m_z * ty),
+				              vy + q.m_w * ty + (q.m_z * tx - q.m_x * tz),
+				              vz + q.m_w * tz + (q.m_x * ty - q.m_y * tx));
 			}
 
 			//----------------------------------
@@ -254,6 +255,19 @@ inline namespace coordinates
 			}
 
 		private:
+			/// Keep the squared norm in [1/4, 4] without rescaling unit quaternions. Their largest
+			/// absolute component lies in [1/2, 1]. A subnormal scale may have no finite reciprocal.
+			constexpr Quaternion scaledForRotation() const noexcept
+			{
+				const auto magnitude = [](double x) { return x < 0.0 ? -x : x; };
+				const double wx = (std::max)(magnitude(m_w.value()), magnitude(m_x.value()));
+				const double yz = (std::max)(magnitude(m_y.value()), magnitude(m_z.value()));
+				const double scale = (std::max)(wx, yz);
+				if (scale == 0.0) return identity();
+				if (scale >= 0.5 && scale <= 1.0) return *this;
+				return Quaternion(m_w.value() / scale, m_x.value() / scale, m_y.value() / scale, m_z.value() / scale);
+			}
+
 			dimensionless<> m_w{1.0};    ///< scalar component
 			dimensionless<> m_x{0.0};    ///< i component
 			dimensionless<> m_y{0.0};    ///< j component

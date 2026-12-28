@@ -363,6 +363,19 @@ TEST(BodyFrameNested, FullGraphRoundTripsToOriginalPoint)
 	}
 }
 
+TEST(BodyFrameNested, InversePreservesDistinctAxesWithEqualOffsets)
+{
+	using Plane  = BodyFrame<LocalNED, BodyTransform<3.0_m, 3.0_m, -8.0_m, 90.0_deg, 0.0_deg, 0.0_deg>>;
+	using Wing   = BodyFrame<Plane, Offset<1.0_m, 2.0_m, 3.0_m>>;
+	using Camera = BodyFrame<Wing, Attitude<180.0_deg, 0.0_deg, 0.0_deg>>;
+
+	// Undo the plane offset and yaw, then the wing offset and aft-facing camera yaw.
+	// (10, 0, 6) -> (7, -3, 14) -> (-3, -7, 14) -> (-4, -9, 11) -> (4, 9, 11).
+	const CartesianTuple ned(10.0_m, 0.0_m, 6.0_m);
+	const auto camera = coordinates::convert<LocalNED, Camera>(ned, FrameData{}, FrameData{});
+	bfExpectVecNear(camera, 4.0, 9.0, 11.0, 1e-9);
+}
+
 TEST(BodyFrameNested, DeepNestingMatchesStepwiseComposition)
 {
 	// Verify the 3-level graph conversion equals the explicit per-level chain.

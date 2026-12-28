@@ -44,6 +44,7 @@
 //------------------------
 
 #include <cmath>
+#include <limits>
 #include <tuple>
 #include <type_traits>
 
@@ -447,6 +448,26 @@ TEST(RotationQuaternion, RotateNinetyAboutZ)
 	expectVec(q.rotate(kX), 0.0, 1.0, 0.0, 1e-12);   // +X -> +Y
 	expectVec(q.rotate(kY), -1.0, 0.0, 0.0, 1e-12);  // +Y -> -X
 	expectVec(q.rotate(kZ), 0.0, 0.0, 1.0, 1e-12);   // +Z unchanged
+}
+
+TEST(RotationQuaternion, RotateIsIndependentOfQuaternionScale)
+{
+	// (1, 0, 0, 1) is a quarter turn about +Z even when squaring the components would overflow or underflow.
+	const MeterVec v{3.0_m, -4.0_m, 12.0_m};
+	for (const double scale : {1.0, -0.5, 3.0, (std::numeric_limits<double>::max)(), std::numeric_limits<double>::denorm_min()})
+	{
+		SCOPED_TRACE(scale);
+		const Quaternion q(scale, 0.0, 0.0, scale);
+		expectVec(q.rotate(kX), 0.0, 1.0, 0.0, 1e-12);
+		expectVec(q.rotate(v), 4.0, 3.0, 12.0, 1e-12);
+		expectVec(toRotationMatrix(q).rotate(v), 4.0, 3.0, 12.0, 1e-12);
+	}
+}
+
+TEST(RotationQuaternion, ZeroQuaternionLeavesVectorUnchanged)
+{
+	const MeterVec v{3.0_m, -4.0_m, 12.0_m};
+	EXPECT_EQ(Quaternion(0.0, 0.0, 0.0, 0.0).rotate(v), v);
 }
 
 TEST(RotationQuaternion, RotateOneEightyAboutZ)
@@ -1105,6 +1126,16 @@ TEST(RotationConstexpr, QuaternionRotatesXtoYByZRotation)
 	static_assert(approx(std::get<0>(r).to<double>(), 0.0, 1e-9));
 	static_assert(approx(std::get<1>(r).to<double>(), 1.0, 1e-9));
 	static_assert(approx(std::get<2>(r).to<double>(), 0.0, 1e-9));
+	SUCCEED();
+}
+
+TEST(RotationConstexpr, NonUnitQuaternionCyclesAxes)
+{
+	// A 120-degree rotation around (1, 1, 1) takes X to Y, Y to Z and Z to X.
+	constexpr double scale = (std::numeric_limits<double>::max)();
+	constexpr Quaternion q(scale, scale, scale, scale);
+	constexpr FootVec v{1.0_ft, 2.0_ft, 3.0_ft};
+	static_assert(q.rotate(v) == FootVec{3.0_ft, 1.0_ft, 2.0_ft});
 	SUCCEED();
 }
 

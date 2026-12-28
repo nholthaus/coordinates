@@ -210,9 +210,8 @@ inline namespace coordinates
 		 */
 		constexpr Pose inverse() const noexcept
 		{
-			const Quaternion     invRotation = m_rotation.conjugate();
-			const CartesianTuple negated(-std::get<0>(m_translation), -std::get<1>(m_translation), -std::get<2>(m_translation));
-			return Pose(invRotation.rotate(negated), invRotation);
+			const Quaternion invRotation = m_rotation.conjugate();
+			return Pose(invRotation.rotate(-m_translation), invRotation);
 		}
 
 	private:
