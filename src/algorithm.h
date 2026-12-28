@@ -94,6 +94,22 @@ inline namespace coordinates
 				return std::isfinite(lhs.raw()) && 0.0_m <= tolerance;
 			return abs(lhs - rhs) <= tolerance;
 		}
+
+		[[nodiscard]] inline bool withinAngle(degrees<> lhs, degrees<> rhs, degrees<> tolerance, bool circular)
+		{
+			if (!std::isfinite(lhs.raw()) || !std::isfinite(rhs.raw()) || !(tolerance.raw() >= 0.0))
+				return false;
+
+			// Compare endpoints to preserve inclusive bounds on nearby decimal degrees,
+			// including a short arc across the antimeridian or through north.
+			const double lo = std::min(lhs.raw(), rhs.raw());
+			const double hi = std::max(lhs.raw(), rhs.raw());
+			if (!circular || hi - lo <= 180.0)
+				return hi <= lo + tolerance.raw();
+
+			const double turns = 360.0 * std::round((hi - lo) / 360.0);
+			return hi >= turns + (lo - tolerance.raw()) && hi <= turns + (lo + tolerance.raw());
+		}
 	}    // namespace algorithmDetail
 
 	template<class Units, class PointLhs, class PointRhs>
@@ -145,76 +161,59 @@ inline namespace coordinates
 	}
 
 	/**
-	 * @brief		compares two points
-	 * @details		This function compares two points for equality, using the tolerances in
-	 *				<i>tolerance</i> for x, y, and z individually. Appropriate unit conversions
-	 *				will be performed, and two points representing the same point in space but
-	 *				with different units *will* compare equal.
-	 * 				This is primarily intended for floating point types. For a tolerance of 0,
-	 * 				operator== is more efficient.
-	 * @sa			operator==
-	 * @param[in]	lhs			this point
-	 * @param[in]	rhs			point to compare to. May have different units than this point
-	 * @param[in]	tolerance	acceptable difference between the two points which will still
-	 * 							compare equal. The tolerance point must have the same type and
-	 *							units as this instance of the class.
-	 * @returns		true if the values are equal within the tolerance, false otherwise.
+	 * @brief		Compares points using inclusive, nonnegative bounds in the axes of tolerance.
+	 * @details		The tolerance supplies the axes and optional local origin. Each point keeps
+	 *				its observation date. Longitude and azimuth use the shortest arc.
 	 */
 	template<is_point PointLhs, is_point PointRhs, is_point PointTol>
 	bool isSame(const PointLhs& lhs, const PointRhs& rhs, const PointTol& tolerance)
 	{
-		static_assert(is_point<PointLhs>, "Template parameter `PointLhs` does not satisfy the `point` concept.");
-		static_assert(is_point<PointRhs>, "Template parameter `PointRhs` does not satisfy the `point` concept.");
-		static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
-		static_assert(is_convertible_point<PointLhs, PointTol>, "No known conversion between types `PointTol` and `PointLhs`.");
+		using Frame = typename point_traits<PointTol>::reference_frame;
+		using Tuple = typename frame_traits<Frame>::tuple_type;
 
-		// convert both points to the nearest frame of reference which is Cartesian.
-		// if the origins match, perform a direct comparison
-		if (lhs.frameData() == rhs.frameData() && rhs.frameData() == tolerance.frameData())
+		auto axes = tolerance.frameData();
+		if constexpr (is_local_frame<Frame> && requires { tolerance.hasOrigin(); })
 		{
-			using LCAtemp =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-			using LCA = least_common_cartesian_ancestor<LCAtemp, typename point_traits<PointTol>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-			auto t = convert<typename point_traits<PointTol>::reference_frame, LCA>(tolerance.point(), tolerance.frameData());
-
-			auto x0   = std::get<0>(l);
-			auto y0   = std::get<1>(l);
-			auto z0   = std::get<2>(l);
-			auto x1   = std::get<0>(r);
-			auto y1   = std::get<1>(r);
-			auto z1   = std::get<2>(r);
-			auto xTol = std::get<0>(t);
-			auto yTol = std::get<1>(t);
-			auto zTol = std::get<2>(t);
-
-			using algorithmDetail::withinTolerance;
-			return withinTolerance(x0, x1, xTol) && withinTolerance(y0, y1, yTol) && withinTolerance(z0, z1, zTol);
+			// A bare ENU/NED/AER limit inherits an unambiguous local origin in its own datum.
+			// An explicit origin, even (0,0,0), always wins.
+			using Left  = typename point_traits<PointLhs>::reference_frame;
+			using Right = typename point_traits<PointRhs>::reference_frame;
+			using Datum = typename frame_traits<Frame>::datum_type;
+			constexpr bool left  = is_local_frame<Left> && std::same_as<typename frame_traits<Left>::datum_type, Datum>;
+			constexpr bool right = is_local_frame<Right> && std::same_as<typename frame_traits<Right>::datum_type, Datum>;
+			if (!tolerance.hasOrigin())
+			{
+				if constexpr (left && right)
+				{
+					if (lhs.frameData().origin == rhs.frameData().origin)
+						axes.origin = lhs.frameData().origin;
+				}
+				else if constexpr (left)
+					axes.origin = lhs.frameData().origin;
+				else if constexpr (right)
+					axes.origin = rhs.frameData().origin;
+			}
 		}
-		// otherwise, convert to ECEF
+
+		// Project the positions into the requested axes. Only change units on the bounds.
+		const auto project = [&axes]<class P>(const P& point)
+		{
+			axes.date = point.frameData().date;
+			return convert<typename point_traits<P>::reference_frame, Frame>(point.point(), point.frameData(), axes);
+		};
+		const auto& [x0, y0, z0] = project(lhs);
+		const auto& [x1, y1, z1] = project(rhs);
+		const auto& [dx, dy, dz] = Tuple(tolerance.point());
+
+		using algorithmDetail::withinTolerance;
+		if constexpr (std::convertible_to<Tuple, SphericalTuple>)
+		{
+			constexpr bool azimuthFirst = std::derived_from<Frame, coordinateFrames::AERFrame<typename frame_traits<Frame>::datum_type>>;
+			using algorithmDetail::withinAngle;
+			return withinAngle(x0, x1, dx, azimuthFirst) && withinAngle(y0, y1, dy, !azimuthFirst) && withinTolerance(z0, z1, dz);
+		}
 		else
-		{
-			using LCA = lowest_base_frame<typename point_traits<PointTol>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-			auto t = convert<typename point_traits<PointTol>::reference_frame, LCA>(tolerance.point(), tolerance.frameData());
-
-			auto x0   = std::get<0>(l);
-			auto y0   = std::get<1>(l);
-			auto z0   = std::get<2>(l);
-			auto x1   = std::get<0>(r);
-			auto y1   = std::get<1>(r);
-			auto z1   = std::get<2>(r);
-			auto xTol = std::get<0>(t);
-			auto yTol = std::get<1>(t);
-			auto zTol = std::get<2>(t);
-
-			using algorithmDetail::withinTolerance;
-			return withinTolerance(x0, x1, xTol) && withinTolerance(y0, y1, yTol) && withinTolerance(z0, z1, zTol);
-		}
+			return withinTolerance(x0, x1, dx) && withinTolerance(y0, y1, dy) && withinTolerance(z0, z1, dz);
 	}
 
 	/**

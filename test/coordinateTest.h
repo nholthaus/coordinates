@@ -183,6 +183,63 @@ namespace
 		EXPECT_UNITS_NEAR(a, swapped.down(), 1.0e-8_m);
 	}
 
+	TEST_F(CoordinateTest, toleranceUsesLocalAxesWithoutTranslatingLimits)
+	{
+		const LLA chicago(41.8781_deg, -87.6298_deg, 180_m);
+		const ENU here(chicago);
+		const ENU limits(1_m, 2_m, 3_m, chicago);
+		EXPECT_TRUE(chicago.isSame(here, 1_m));
+		const ENU east(1_m, 0_m, 0_m, chicago);
+		const ENU bare(1.1_m, 0.1_m, 0.1_m);
+		EXPECT_TRUE(here.isSame(east, bare));
+		EXPECT_TRUE(east.isSame(chicago, bare));
+		EXPECT_TRUE(chicago.isSame(east, bare));
+		EXPECT_FALSE(here.isSame(east, ENU(1.1_m, 0.1_m, 0.1_m, LLA(0_deg, 0_deg, 0_m))));
+		EXPECT_TRUE(chicago.isSame(here, limits));
+		EXPECT_TRUE(here.isSame(chicago, limits));
+		EXPECT_TRUE(here.isSame(NED(2_m, 1_m, -3_m, chicago), limits));
+		EXPECT_FALSE(here.isSame(NED(1_m, 2_m, -3_m, chicago), limits));
+		EXPECT_FALSE(here.isSame(here, ENU(-1_m, 2_m, 3_m, chicago)));
+
+		const LLA origin(45_deg, 45_deg, 0_m);
+		const PositionENU<Wgs, feet> feetLimits(3_ft, 3_ft, 3_ft, origin);
+		EXPECT_TRUE(origin.isSame(ENU(0.9_m, 0_m, 0_m, origin), feetLimits));
+		EXPECT_FALSE(origin.isSame(ENU(1_m, 0_m, 0_m, origin), feetLimits));
+		EXPECT_FALSE(origin.isSame(ENU(LLA(45_deg, 45_deg, 100_m)), feetLimits));
+	}
+
+	TEST_F(CoordinateTest, toleranceDoesNotChangeObservationDate)
+	{
+		using Fixed = Coordinate<ECEFFrame<horizontalDatums::ITRF2008>, CartesianTuple>;
+		using Local = PositionENU<datums::NAD83>;
+		const PositionGeodetic<datums::NAD83> origin(0_deg, 0_deg, 0_m);
+		const Fixed point(CartesianTuple(ellipsoids::GRS80::a() + 12_m, -23_m, 45_m), 2025_yr);
+		const Local target(point, origin, 2025_yr);
+		const Local limits(1_cm, 1_cm, 1_cm, origin);
+		EXPECT_TRUE(point.isSame(target, limits));
+		EXPECT_TRUE(target.isSame(point, limits));
+	}
+
+	TEST_F(CoordinateTest, angularLimitsWrapLongitudeAndAzimuth)
+	{
+		const LLA west(45_deg, -179.999_deg, 100_m);
+		const LLA east(45_deg, 179.999_deg, 100_m);
+		const LLA limits(0.001_deg, 0.002_deg, 0.5_m);
+		EXPECT_TRUE(west.isSame(east, limits));
+		EXPECT_FALSE(west.isSame(east, LLA(0.001_deg, 0.001_deg, 0.5_m)));
+		EXPECT_FALSE(west.isSame(LLA(45_deg, -179.999_deg, 101_m), limits));
+		EXPECT_FALSE(west.isSame(LLA(45.002_deg, -179.999_deg, 100_m), limits));
+
+		const AER north(359.9_deg, 10_deg, 100_m, west);
+		EXPECT_TRUE(north.isSame(AER(0.1_deg, 10_deg, 100_m, west), AER(0.2_deg, 0_deg, 0_m, west)));
+		const AER look(359_deg, 10_deg, 100_m, west);
+		const AER bounds(2_deg, 1_deg, 5_m, west);
+		EXPECT_TRUE(look.isSame(AER(1_deg, 11_deg, 105_m, west), bounds));
+		EXPECT_FALSE(look.isSame(AER(2_deg, 10_deg, 100_m, west), bounds));
+		EXPECT_FALSE(look.isSame(AER(0_deg, 12_deg, 100_m, west), bounds));
+		EXPECT_FALSE(look.isSame(AER(0_deg, 10_deg, 106_m, west), bounds));
+	}
+
 	TEST_F(CoordinateTest, localProjectionPreservesStorageUnits)
 	{
 		const LLA origin(0_deg, 0_deg, 0_m);

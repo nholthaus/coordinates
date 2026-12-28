@@ -266,9 +266,21 @@ The following operations are implemented consistently across the primary point t
   Compares two points using a scalar tolerance.
 
 - `bool isSame(const Point& other, const Point& tolerance) const`  
-  Compares two points using per-component tolerances.
+  Compares both positions in the tolerance point's frame. Each component is an
+  inclusive, nonnegative limit. Each position keeps its observation date.
+  Longitude and azimuth take the shorter path around the circle.
+  A local tolerance can inherit a single shared origin from positions in its datum.
+  Supply an explicit origin when the positions use different origins or neither
+  supplies one. Otherwise the tolerance's default origin is used in those cases.
 
-Equality is defined in terms of **representation values**, not semantic equivalence across frames.
+For example, to allow more vertical error than horizontal error at a site,
+
+```cpp
+const LLA site(41.8781_deg, -87.6298_deg, 180_m);
+const ENU offset(0.5_m, 0.5_m, 2_m, site);
+const ENU limits(1_m, 1_m, 3_m, site);
+const bool nearby = site.isSame(offset, limits);  // true
+```
 
 ---
 
