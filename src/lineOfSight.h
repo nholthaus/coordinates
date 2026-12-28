@@ -14,18 +14,15 @@
 //--------------------------------------------------------------------------------------------------
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
-#include <future>
 #include <limits>
 #include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -58,7 +55,7 @@ inline namespace coordinates
 		/// Number of binary-refinement iterations once a bracket is found.
 		std::size_t refineIterations = 24;
 
-		/// 0 = auto (hardware_concurrency)
+		/// Maximum participants including the caller. Zero uses hardware concurrency.
 		std::size_t threadCount = 0;
 
 		/// Apply ellipsoid blocking as an early-out before any terrain work.
@@ -344,8 +341,6 @@ inline namespace coordinates
 			std::vector<std::uint8_t> rgb;
 			rgb.resize(width * height * 3);
 
-			const std::size_t threads = (m_opt.threadCount == 0) ? std::max<std::size_t>(1, std::thread::hardware_concurrency()) : m_opt.threadCount;
-
 			auto rowTask = [this, resolution, width, latNE, lonSW, &shade, &rgb](std::size_t row)
 			{
 				const degrees<> lat = latNE - resolution * static_cast<int>(row);
@@ -386,34 +381,8 @@ inline namespace coordinates
 				}
 			};
 
-			// Simple static partitioning by row.
-			std::vector<std::future<void>> jobs;
-			jobs.reserve(height);
-
-			if (threads <= 1)
-			{
-				for (std::size_t row = 0; row < height; ++row)
-					rowTask(row);
-			}
-			else
-			{
-				std::atomic<std::size_t> nextRow{0};
-				auto                     worker = [&]()
-				{
-					for (;;)
-					{
-						const std::size_t row = nextRow.fetch_add(1);
-						if (row >= height)
-							return;
-						rowTask(row);
-					}
-				};
-
-				for (std::size_t i = 0; i < threads; ++i)
-					jobs.emplace_back(std::async(std::launch::async, worker));
-				for (auto& j : jobs)
-					j.get();
-			}
+			// Visibility work varies by row. Distribute chunks dynamically.
+			algorithmDetail::parallelRows(height, rowTask, 1, m_opt.threadCount);
 
 			// Mark the observer location for visual sanity: solid blue crosshair.
 			{

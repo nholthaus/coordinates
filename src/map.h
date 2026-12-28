@@ -3,6 +3,7 @@
 
 #include "geography.h"
 #include "image.h"
+#include "parallel.h"
 #include "projection.h"
 #include "worldprojections.h"
 
@@ -455,26 +456,86 @@ inline namespace coordinates
 			const cartography::Page page(bounds(), static_cast<double>(width) - 1, static_cast<double>(height) - 1, 0);
 			Image                   result(height, width);
 			const auto&             rgb = terrain.base().rgb();
-			for (int row = 0; row < height; ++row)
+			const auto&             box = bounds();
+			using Length                = units::length::meters<>;
+			const auto sample           = [&](double east, double north)
+			{
+				try
+				{
+					return terrain.project(m_projection.unproject(Length(east), Length(north)));
+				}
+				catch (const std::domain_error&)
+				{
+					return Pixel{-1, -1};
+				}
+			};
+			const auto paint = [&](int row, int col, int sourceRow, int sourceCol)
+			{
+				const auto i = 3 * (static_cast<std::size_t>(sourceRow) * terrain.columns() + sourceCol);
+				result.plot({row, col}, {rgb[i], rgb[i + 1], rgb[i + 2]});
+			};
+			const auto easting = [&](int col)
+			{
+				return (col - page.x) / page.scale;
+			};
+			const auto northing = [&](int row)
+			{
+				return (page.height - row - page.y) / page.scale;
+			};
+
+			// On a rectangular cylindrical grid, longitude depends only on the column
+			// and latitude only on the row. Reuse the same inverse and rounding rules.
+			if constexpr (std::same_as<Projection, Mercator> || std::same_as<Projection, WebMercator> || std::same_as<Projection, Equirectangular>)
+			{
+				std::vector<int> columns(width, -1);
 				for (int col = 0; col < width; ++col)
 				{
-					const Offset p{(col - page.x) / page.scale, (page.height - row - page.y) / page.scale};
-					if (!bounds().contains(p))
-						continue;
-					try
-					{
-						const auto location = m_projection.unproject(units::length::meters<>(p.east), units::length::meters<>(p.north));
-						const auto pixel    = terrain.project(location);
-						if (pixel.row < 0 || pixel.row >= terrain.rows() || pixel.column < 0 || pixel.column >= terrain.columns())
-							continue;
-						const auto i = 3 * (static_cast<std::size_t>(pixel.row) * terrain.columns() + pixel.column);
-						result.plot({row, col}, {rgb[i], rgb[i + 1], rgb[i + 2]});
-					}
-					catch (const std::domain_error&)
-					{
-						continue;
-					}
+					const auto x = easting(col);
+					if (x >= box.left && x <= box.right)
+						columns[col] = sample(x, 0).column;
 				}
+				algorithmDetail::parallelRows(
+				        height,
+				        [&](std::size_t index)
+				        {
+					        const auto row = static_cast<int>(index);
+					        const auto y   = northing(row);
+					        if (y < box.bottom || y > box.top)
+						        return;
+					        const int sourceRow = sample(0, y).row;
+					        if (sourceRow < 0 || sourceRow >= terrain.rows())
+						        return;
+					        for (int col = 0; col < width; ++col)
+					        {
+						        const int sourceCol = columns[col];
+						        if (sourceCol >= 0 && sourceCol < terrain.columns())
+							        paint(row, col, sourceRow, sourceCol);
+					        }
+				        },
+				        1 + 32767 / width);
+			}
+			else
+			{
+				algorithmDetail::parallelRows(
+				        height,
+				        [&](std::size_t index)
+				        {
+					        const int  row = static_cast<int>(index);
+					        const auto y   = northing(row);
+					        if (y < box.bottom || y > box.top)
+						        return;
+					        for (int col = 0; col < width; ++col)
+					        {
+						        const auto x = easting(col);
+						        if (x < box.left || x > box.right)
+							        continue;
+						        const auto pixel = sample(x, y);
+						        if (pixel.row >= 0 && pixel.row < terrain.rows() && pixel.column >= 0 && pixel.column < terrain.columns())
+							        paint(row, col, pixel.row, pixel.column);
+					        }
+				        },
+				        1 + 2047 / width);
+			}
 			overlay(result, page);
 			return result;
 		}

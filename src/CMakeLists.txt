@@ -63,6 +63,7 @@ set(PUBLIC_HEADERS
         horizontalDatum.h
         intersection.h
         pixel.h
+        parallel.h
         point.h
         ray.h
         vector3.h
@@ -112,7 +113,7 @@ target_sources(coordinates
 
 # ----------------------------
 # Reusable utility headers (include/) pulled in transitively by the public headers
-# (coordinates.h -> CAS.h / threadPool.h; geoid.h -> interpolate.h; the tile cache -> cache.h).
+# (coordinates.h -> CAS.h; geoid.h -> interpolate.h; the tile cache -> cache.h).
 # These must be installed or a consumer's #include <coordinates.h> fails to find them.
 # ----------------------------
 set(UTIL_HEADERS
@@ -120,7 +121,6 @@ set(UTIL_HEADERS
         "${CMAKE_SOURCE_DIR}/include/cache.h"
         "${CMAKE_SOURCE_DIR}/include/concurrentQueue.h"
         "${CMAKE_SOURCE_DIR}/include/interpolate.h"
-        "${CMAKE_SOURCE_DIR}/include/threadPool.h"
 )
 
 target_sources(coordinates

@@ -97,5 +97,45 @@ namespace
 		EXPECT_EQ(overlay.rgb()[3 * 5100], 255);
 		EXPECT_EQ(overlay.rgb()[3 * 5100 + 1], 0);
 	}
+	// Compare every pixel with the original scalar inverse, including off-tile pixels
+	// and letterboxing. A point round trip alone cannot detect axis mix-ups here.
+	template<class P>
+	void compareTerrain(const P& projection, const HillshadeCanvas& terrain)
+	{
+		const auto                sw = projection.project(36.9_deg, -115.1_deg);
+		const auto                ne = projection.project(38.1_deg, -113.9_deg);
+		const cartography::Bounds bounds{sw.easting().value(), sw.northing().value(), ne.easting().value(), ne.northing().value()};
+		constexpr int             width = 325, height = 229;
+		const cartography::Page   page(bounds, width - 1, height - 1, 0);
+		Map                       map(projection);
+		map.fit(sw, ne);
+		const auto  actual = map.image(width, height, terrain);
+		Image       expected(height, width);
+		const auto& rgb = terrain.base().rgb();
+		for (int row = 0; row < height; ++row)
+			for (int col = 0; col < width; ++col)
+			{
+				const cartography::Offset xy{(col - page.x) / page.scale, (page.height - row - page.y) / page.scale};
+				if (!bounds.contains(xy))
+					continue;
+				const auto pixel = terrain.project(projection.unproject(meters<>(xy.east), meters<>(xy.north)));
+				if (pixel.row < 0 || pixel.row >= terrain.rows() || pixel.column < 0 || pixel.column >= terrain.columns())
+					continue;
+				const auto offset = 3 * (pixel.row * terrain.columns() + pixel.column);
+				expected.plot({row, col}, {rgb[offset], rgb[offset + 1], rgb[offset + 2]});
+			}
+		EXPECT_EQ(actual.rgb(), expected.rgb());
+	}
+	TEST(MapDrawing, ParallelTerrainMatchesScalarInverse)
+	{
+		DTEDTile tile("resources/w115_n37.dt2");
+		ASSERT_TRUE(tile.load());
+		const HillshadeCanvas terrain(&tile, 60.0_arcsec);
+		compareTerrain(Mercator(35.0_deg), terrain);
+		compareTerrain(WebMercator(-114.5_deg), terrain);
+		compareTerrain(Equirectangular(-114.0_deg, 37.0_deg), terrain);
+		compareTerrain(Orthographic(37.5_deg, -114.5_deg), terrain);
+	}
+
 #endif
 }    // namespace

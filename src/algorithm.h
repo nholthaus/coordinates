@@ -34,19 +34,18 @@
 //	INCLUDES
 //------------------------
 
-#include <atomic>
+#include <algorithm>
 #include <cmath>
-#include <future>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <vector>
 
 #include <units.h>
 
-#include "CAS.h"
 #include "abstractTile.h"
 #include "point.h"
-#include "threadPool.h"
+#include "parallel.h"
 
 #include "ellipsoid.h"
 #include "geodesicDirectResult.h"
@@ -951,92 +950,63 @@ inline namespace coordinates
 				return {};
 			}
 
-			ThreadPool& pool = ThreadPool::instance();
-
-			int width  = ((tile->metadata().northeastLatitude() - tile->metadata().southwestLatitude()) / resolution).to<int>() + 1;
-			int height = ((tile->metadata().northeastLongitude() - tile->metadata().southwestLongitude()) / resolution).to<int>() + 1;
-
-			std::atomic<int> min;
-			std::atomic<int> max;
-			min.store(std::numeric_limits<int>::max());
-			max.store(std::numeric_limits<int>::min());
-
-			std::vector<std::vector<int>> elevations;
-			elevations.resize(height);
-			for (auto& elevation : elevations)
-			{
-				elevation.resize(width);
-			}
-			// lambda for calculating all the elevation values for a line (row) of latitude
-			auto calculateRow = [tile, resolution, width, &elevations, &min, &max](const int row)
-			{
-				const degrees lat(tile->metadata().northeastLatitude() - resolution * row);
-
-				for (int col = 0; col < width; ++col)
-				{
-					degrees lon          = tile->metadata().southwestLongitude() + resolution * col;
-					elevations[row][col] = tile->elevation(lat, lon).to<int>();
-					compare_exchange_if_lessthan(min, elevations[row][col]);
-					compare_exchange_if_greater(max, elevations[row][col]);
-				}
-				return row;
-			};
-
-			std::vector<std::future<int>> rowDone;
-			rowDone.reserve(height);
-
-			// calculate all the interpolated values
-			for (int row = 0; row < height; ++row)
-			{
-				rowDone.emplace_back(pool.async(calculateRow, row));
-			}
-
-			// create/size data vector
-			std::vector<std::vector<int8_t>> data;
-			data.resize(height);
-			for (auto& itr : data)
-			{
-				itr.resize(width);
-			}
-
-			// synchronize with calculateRow
-			for (auto& itr : rowDone)
-			{
-				// wait for ALL rows before doing any scaling b/c we need the global min/max to be correct
-				itr.get();
-			}
-
-			// avoid divide by 0's
-			if (max - min == 0)
-			{
+			const auto metadata = tile->metadata();
+			const auto north = metadata.northeastLatitude(), west = metadata.southwestLongitude();
+			const int  width  = ((north - metadata.southwestLatitude()) / resolution).to<int>() + 1;
+			const int  height = ((metadata.northeastLongitude() - west) / resolution).to<int>() + 1;
+			if (height <= 0 || width <= 0)
 				return {};
-			}
 
-			// function to color-scale a line (row) of latitude
-			auto scaleRow = [width, &data, &elevations, &min, &max](int row)
+			std::vector<std::vector<int>>    elevations(height);
+			std::vector<std::vector<int8_t>> data(height);
+			struct Extrema
 			{
-				for (int col = 0; col < width; ++col)
-				{
-					data[row][col] = static_cast<int8_t>(255 * (elevations[row][col] - min) / (max - min));
-				}
-
-				return row;
+				int low, high;
 			};
+			std::vector<Extrema> ranges(height);
 
-			std::vector<std::future<int>> scaleDone;
-			scaleDone.reserve(height);
+			// Each row owns its samples and reduction. No shared cache line on the pixel path.
+			algorithmDetail::parallelRows(
+			        height,
+			        [&](std::size_t row)
+			        {
+				        const degrees lat(north - resolution * static_cast<int>(row));
+				        auto&         samples = elevations[row];
+				        samples.resize(width);
+				        int low = std::numeric_limits<int>::max(), high = std::numeric_limits<int>::lowest();
+				        for (int col = 0; col < width; ++col)
+				        {
+					        const degrees lon(west + resolution * col);
+					        const int     sample = tile->elevation(lat, lon).to<int>();
+					        samples[col]         = sample;
+					        low                  = std::min(low, sample);
+					        high                 = std::max(high, sample);
+				        }
+				        ranges[row] = {low, high};
+			        },
+			        1 + 4095 / width);
 
-			// scale the image. lowest elevation is black, highest is white.
-			for (int row = 0; row < height; ++row)
+			int low = ranges.front().low, high = ranges.front().high;
+			for (const auto& range : ranges)
 			{
-				scaleDone.emplace_back(pool.async(scaleRow, row));
+				low  = std::min(low, range.low);
+				high = std::max(high, range.high);
 			}
+			if (low == high)
+				return {};
 
-			// wait for scaling to finish
-			for (int row = 0; row < height; ++row)
-			{
-				scaleDone[row].get();
-			}
+			// Preserve integer truncation and the original byte representation.
+			const auto span = static_cast<std::int64_t>(high) - low;
+			algorithmDetail::parallelRows(
+			        height,
+			        [&](std::size_t row)
+			        {
+				        auto& output = data[row];
+				        output.resize(width);
+				        for (int col = 0; col < width; ++col)
+					        output[col] = static_cast<int8_t>(255 * (static_cast<std::int64_t>(elevations[row][col]) - low) / span);
+			        },
+			        1 + 32767 / width);
 
 			return data;
 		}
@@ -1120,17 +1090,15 @@ inline namespace coordinates
 				resolution = tile->metadata().latitudeResolution();
 			}
 
-			ThreadPool& pool = ThreadPool::instance();
-
-			const int width  = ((tile->metadata().northeastLatitude() - tile->metadata().southwestLatitude()) / resolution).to<int>() + 1;
-			const int height = ((tile->metadata().northeastLongitude() - tile->metadata().southwestLongitude()) / resolution).to<int>() + 1;
-
-			std::vector<std::vector<uint8_t>> shade;
-			shade.resize(height);
-			for (auto& itr : shade)
-			{
-				itr.resize(width);
-			}
+			const auto metadata = tile->metadata();
+			const auto north = metadata.northeastLatitude(), west = metadata.southwestLongitude();
+			const int  width  = ((north - metadata.southwestLatitude()) / resolution).to<int>() + 1;
+			const int  height = ((metadata.northeastLongitude() - west) / resolution).to<int>() + 1;
+			if (width <= 0 || height <= 0)
+				return {};
+			std::vector<std::vector<uint8_t>> shade(height, std::vector<uint8_t>(width));
+			if (width < 3 || height < 3)
+				return shade;
 
 			const radians azimuth_r = 360.0_deg - sunAzimuth + 90.0_deg;
 			const radians zenith_r  = 90.0_deg - sunAltitude;
@@ -1138,55 +1106,42 @@ inline namespace coordinates
 			// aprrox cellsize
 			meters cellSize((1.0_nmi / 60) * resolution.convert<arcseconds>().to<long double>());
 
-			// lambda for calculating all the elevation values for a line (row) of latitude
-			auto calculateRow = [&, tile, cellSize](const int row)
-			{
-				degrees lat(tile->metadata().northeastLatitude() - resolution * row);
-
-				// Window layout:
-				//	+---+---+---+
-				//	| a | b | c |
-				//	+---+---+---+
-				//	| d | e | f |	<- e is the current lat/lon
-				//	+---+---+---+
-				//	| g | h | i |
-				//	+---+---+---+
-
-				for (int col = 1; col < width - 1; ++col)
-				{
-					degrees lon = tile->metadata().southwestLongitude() + resolution * col;
-
-					// 3x3 elevation kernel around the sample point (z-prefixed to avoid shadowing
-					// single-letter globals). Layout: za zb zc / zd (center) zf / zg zh zi.
-					meters za = tile->elevation(lat + resolution, lon - resolution);
-					meters zb = tile->elevation(lat + resolution, lon);
-					meters zc = tile->elevation(lat + resolution, lon + resolution);
-					meters zd = tile->elevation(lat, lon - resolution);
-					meters zf = tile->elevation(lat, lon + resolution);
-					meters zg = tile->elevation(lat - resolution, lon - resolution);
-					meters zh = tile->elevation(lat - resolution, lon);
-					meters zi = tile->elevation(lat - resolution, lon + resolution);
-
-					shade[row][col] = hillshadeCell(za, zb, zc, zd, zf, zg, zh, zi, cellSize, zenith_r, azimuth_r);
-				}
-				return row;
-			};
-
-			std::vector<std::future<int>> rowDone;
-			rowDone.reserve(height);
-
-			// calculate all the interpolated values
-			for (int row = 1; row < height - 1; ++row)
-			{
-				rowDone.emplace_back(pool.async(calculateRow, row));
-			}
-
-			// synchronize with calculateRow
-			for (auto& itr : rowDone)
-			{
-				// wait for ALL rows before doing any scaling b/c we need the global min/max to be correct
-				itr.get();
-			}
+			// Only the interior rows have a full 3x3 neighbourhood.
+			algorithmDetail::parallelRows(
+			        height - 2,
+			        [&](std::size_t index)
+			        {
+				        const auto    row = static_cast<int>(index) + 1;
+				        const degrees lat(north - resolution * row);
+				        // Adjacent 3x3 windows overlap. Reuse the two outer rows only when
+				        // the original floating point sample coordinates are exactly identical.
+				        const degrees above = lat + resolution, below = lat - resolution;
+				        degrees       previous = west, previousRight = west;
+				        meters<>      previousB{}, previousC{}, previousH{}, previousI{};
+				        for (int col = 1; col < width - 1; ++col)
+				        {
+					        const degrees lon  = west + resolution * col;
+					        const degrees left = lon - resolution, right = lon + resolution;
+					        const bool    reuseLeft   = col > 1 && left.value() == previous.value();
+					        const bool    reuseMiddle = col > 1 && lon.value() == previousRight.value();
+					        const auto    za          = reuseLeft ? previousB : tile->elevation(above, left);
+					        const auto    zb          = reuseMiddle ? previousC : tile->elevation(above, lon);
+					        const auto    zc          = tile->elevation(above, right);
+					        const auto    zd          = tile->elevation(lat, left);
+					        const auto    zf          = tile->elevation(lat, right);
+					        const auto    zg          = reuseLeft ? previousH : tile->elevation(below, left);
+					        const auto    zh          = reuseMiddle ? previousI : tile->elevation(below, lon);
+					        const auto    zi          = tile->elevation(below, right);
+					        previous                  = lon;
+					        previousRight             = right;
+					        previousB                 = zb;
+					        previousC                 = zc;
+					        previousH                 = zh;
+					        previousI                 = zi;
+					        shade[row][col]           = hillshadeCell(za, zb, zc, zd, zf, zg, zh, zi, cellSize, zenith_r, azimuth_r);
+				        }
+			        },
+			        1 + 127 / width);
 
 			return shade;
 		}
