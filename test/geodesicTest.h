@@ -34,6 +34,7 @@
 //	INCLUDES
 //------------------------
 
+#include <cmath>
 #include <gtest/gtest.h>
 
 #include "gtest_units.h"
@@ -85,6 +86,34 @@ inline namespace coordinates
 
 		// Expected final bearing from GeodSolve output.
 		EXPECT_UNITS_NEAR(177.48588888888887_deg, direct.finalBearing(), 1.0e-4_deg);
+	}
+
+	TEST_F(GeodesicTest, nearAntipodalArrivalContinuesForward)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		const G start(0_deg, 0_deg, 0_m);
+
+		// The forward arrival and the departure on the reverse path point in opposite directions.
+		// Check the relationship without requiring a particular distance model.
+		for (const auto lon : {-179.9_deg, 179.9_deg})
+		{
+			const G end(0.1_deg, lon, 0_m);
+			const auto arrival = finalBearing(start, end);
+			const auto reverse = initialBearing(end, start);
+			EXPECT_UNITS_NEAR(0_deg, wrap180(arrival - reverse - 180_deg), 1.0e-8_deg);
+		}
+	}
+
+	TEST_F(GeodesicTest, antipodalDistanceIsFinite)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		// On a sphere the bearing is ambiguous at exact antipodes. Only check distance.
+		for (const auto lat : {0_deg, 64_deg, 73.6_deg, 87.5_deg, 88.2_deg})
+		{
+			const auto distance = geodesicDistance(G(lat, 0_deg, 0_m), G(-lat, 180_deg, 0_m));
+			EXPECT_TRUE(std::isfinite(distance.raw()));
+			EXPECT_UNITS_GT(distance, 19000_km);
+		}
 	}
 
 	TEST_F(GeodesicTest, wrapHelpers_basic)

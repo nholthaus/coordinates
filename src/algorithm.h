@@ -612,7 +612,8 @@ inline namespace coordinates
 
 			const double h = sin_dphi_2 * sin_dphi_2 + std::cos(phi1) * std::cos(phi2) * sin_dlam_2 * sin_dlam_2;
 
-			const double c = 2.0 * std::atan2(std::sqrt(h), std::sqrt(1.0 - h));
+			// At antipodes h can round just above one.
+			const double c = 2.0 * std::atan2(std::sqrt(h), std::sqrt((std::max)(0.0, 1.0 - h)));
 			const double s = a_m * c;
 
 			const double y1   = std::sin(dlam) * std::cos(phi2);
@@ -621,7 +622,8 @@ inline namespace coordinates
 
 			const double y2   = std::sin(-dlam) * std::cos(phi1);
 			const double x2   = std::cos(phi2) * std::sin(phi1) - std::sin(phi2) * std::cos(phi1) * std::cos(-dlam);
-			const double azi2 = std::atan2(y2, x2);
+			// (x2, y2) points back to the start. Reverse it for the forward arrival bearing.
+			const double azi2 = std::atan2(-y2, -x2);
 
 			return GeodesicInverseResult(meters<>(s), wrap360(degrees<>(radians<>(azi1))), wrap360(degrees<>(radians<>(azi2))));
 		}
