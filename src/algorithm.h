@@ -794,11 +794,11 @@ inline namespace coordinates
 	/**
 	 * @brief		Intersects a ray with the reference ellipsoid.
 	 * @details		The ray origin is specified as an ECEF point. The ray direction is given as an ECEF
-	 *				Cartesian tuple. The direction does not need to be normalized.
-	 * @tparam		Datum	Datum used for ellipsoid parameters.
+	 *				Cartesian tuple. Its magnitude is immaterial. Zero and non-finite directions miss.
+	 * @tparam		HorizontalDatum	Datum used for ellipsoid parameters.
 	 * @param[in]	originECEF	Ray origin point in ECEF.
 	 * @param[in]	dirECEF		Ray direction vector in ECEF.
-	 * @return		Intersection result (hit flag + intersection point).
+	 * @return		Nearest strictly forward intersection and its distance from the origin in metres.
 	 */
 	template<class EcefPoint,
 	         class HorizontalDatum = typename traits::frame_traits<typename traits::point_traits<EcefPoint>::reference_frame>::datum_type,
@@ -808,49 +808,48 @@ inline namespace coordinates
 	{
 		static_assert(traits::is_ellipsoid<EllipsoidType>, "`EllipsoidType` template parameter does not satisfy the ellipsoid concept.");
 
-		const auto ox = std::get<0>(originECEF.point());
-		const auto oy = std::get<1>(originECEF.point());
-		const auto oz = std::get<2>(originECEF.point());
-
-		const auto dx = std::get<0>(dirECEF);
-		const auto dy = std::get<1>(dirECEF);
-		const auto dz = std::get<2>(dirECEF);
-
-		const auto a = EllipsoidType::a();
-		const auto b = EllipsoidType::b();
-
-		// Scale-space ellipsoid intersection: (x/a)^2 + (y/a)^2 + (z/b)^2 = 1
-		const auto A = (dx * dx + dy * dy) / (a * a) + (dz * dz) / (b * b);
-		const auto B = 2.0 * ((ox * dx + oy * dy) / (a * a) + (oz * dz) / (b * b));
-		const auto C = (ox * ox + oy * oy) / (a * a) + (oz * oz) / (b * b) - 1.0;
-
-		const auto disc = B * B - 4.0 * A * C;
-		if (disc < 0.0 || A == 0.0)
-		{
+		// Bound the components before squaring so even very small and very large directions work.
+		const auto [x, y, z] = dirECEF;
+		if (!std::isfinite(x.value()) || !std::isfinite(y.value()) || !std::isfinite(z.value()))
 			return Intersection<HorizontalDatum>();
-		}
-
-		const auto sqrtDisc = sqrt(disc);
-		const auto t0       = (-B - sqrtDisc) / (2.0 * A);
-		const auto t1       = (-B + sqrtDisc) / (2.0 * A);
-
-		// Choose nearest positive intersection.
-		double t = std::numeric_limits<double>::infinity();
-		if (t0 > 0.0)
-			t = t0;
-		if (t1 > 0.0 && t1 < t)
-			t = t1;
-
-		if (!std::isfinite(t))
-		{
+		const double scale = std::max({std::abs(x.value()), std::abs(y.value()), std::abs(z.value())});
+		if (scale == 0.0)
 			return Intersection<HorizontalDatum>();
-		}
 
-		const auto px = units::length::meters<>(ox + t * dx);
-		const auto py = units::length::meters<>(oy + t * dy);
-		const auto pz = units::length::meters<>(oz + t * dz);
+		const auto [ox, oy, oz] = originECEF.point();
+		const CartesianTuple origin(ox, oy, oz);
+		const auto           direction = dirECEF / scale;
 
-		return Intersection<HorizontalDatum>(units::length::meters(t), CartesianTuple(px, py, pz), originECEF.frameData().date);
+		// Map the ellipsoid to a unit sphere. An exterior or surface ray must point inward.
+		const auto a        = EllipsoidType::a();
+		const auto b        = EllipsoidType::b();
+		const auto toSphere = [a, b](const CartesianTuple& v)
+		{
+			return Vector3<units::dimensionless<>>(v.x() / a, v.y() / a, v.z() / b);
+		};
+		const auto   o       = toSphere(origin);
+		const auto   d       = toSphere(direction);
+		const double radius2 = o.magnitudeSquared();
+		if (radius2 >= 1.0 && o.dot(d) >= 0.0)
+			return Intersection<HorizontalDatum>();
+
+		// The component of o perpendicular to d is the chord midpoint. Working from it avoids
+		// subtracting nearly equal terms in the quadratic discriminant near a tangent.
+		const double d2         = d.magnitudeSquared();
+		const auto   closest    = d.cross(o.cross(d)) / d2;
+		const double halfChord2 = 1.0 - closest.magnitudeSquared();
+		if (halfChord2 < 0.0)
+			return Intersection<HorizontalDatum>();
+
+		// From outside, take the entry. On or inside the surface, only the exit is strictly forward.
+		const double         offset = std::sqrt(halfChord2 / d2);
+		const auto           hit    = closest + (radius2 > 1.0 ? -offset : offset) * d;
+		const CartesianTuple point(hit.x() * a, hit.y() * a, hit.z() * b);
+		const auto           range = (point - origin).magnitude();
+		if (!std::isfinite(range.value()) || range == 0.0_m)
+			return Intersection<HorizontalDatum>();
+
+		return Intersection<HorizontalDatum>(range, point, originECEF.frameData().date);
 	}
 
 	/**
