@@ -795,6 +795,55 @@ cmake --build . --target stationMotion --config Release
 ctest -C Release -R examples.stationMotion -V
 ```
 
+## Compare a survey with a later observation
+
+Use `SurveyPoint` to confirm the **coordinate epoch** of each position. A rover used
+in 2018 can report coordinates already expressed at 2010.00. Enter 2010.00 in that
+case. Confirm the realization, height reference, control adjustment and identity of the
+mark from the survey records first. Here both readings use NAD83(2011).
+
+```cpp
+#include <coordinates.h>
+
+using namespace coordinates;
+using namespace units::literals;
+
+using Site = PositionECEF<datums::NAD83>;
+const SurveyPoint first{Site(1135664.80865576_m, -4792046.11915742_m, 4039585.55948962_m), 2010_yr};
+const SurveyPoint repeat{Site(1135664.80381959_m, -4792046.11530900_m, 4039585.55013378_m), 2010_yr};
+
+const auto difference = reconcile(first, repeat);
+const auto horizontal = difference.horizontal();  // about 5.617 mm
+```
+
+These [NOAA GVX point coordinates](https://geodesy.noaa.gov/data/formats/GVX/sample_gvx.xml)
+come from V15 and V16 on the same setup. The gap measures repeatability. A common
+control error could affect both. `expected` uses the second point's frame, units and
+epoch. `east`, `north` and `up` are observed minus expected in metres on the expected
+point's local axes. `horizontal()` is the length in that tangent plane and `distance()`
+is the three-dimensional chord. Neither chooses a survey tolerance.
+
+For different coordinate epochs, call `reconcile(first, repeat, model)` with a
+velocity model as in the motion prediction example. The reference advances once
+to the observation's coordinate epoch, then changes frame. The optional `motion`
+contains the prediction in the reference frame's ECEF axes, including the model
+estimate. Equal epochs skip the model, including outside its coverage. Different
+epochs without a model throw `std::invalid_argument`.
+
+Use Earth-centred Cartesian coordinates or a three-dimensional geodetic position
+with ellipsoidal height. Convert other heights with the appropriate model first.
+Here `NAD83` means NAD83(2011). It cannot stand in for HARN or an unknown adjustment.
+The explicit decimal epoch may replace the position type's default date. The library
+cannot distinguish an omitted date from a date explicitly set to that same default
+(1997.0 for this datum). A conflicting non-default date throws `std::invalid_argument`.
+
+For a known single-base survey, `rebase(rover, oldBase, newBase)` returns a new
+survey point while preserving the measured Cartesian baseline. All three survey
+points must have the same horizontal datum and epoch. Apply it only to a rover
+position still tied to the original base coordinates. A network solution or a
+calibrated job needs its own documented adjustment. No operation infers which
+corrections a receiver or an earlier surveyor already applied.
+
 ---
 
 # Rotations

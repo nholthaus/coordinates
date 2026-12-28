@@ -69,6 +69,7 @@
 #include <kinematics.h>
 #include <stationMotion.h>
 #include <motionPrediction.h>
+#include <reconciliation.h>
 
 #include <bodyFrame.h>
 #include <pose.h>

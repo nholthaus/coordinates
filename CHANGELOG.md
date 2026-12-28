@@ -12,6 +12,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- **Survey reconciliation** (`<reconciliation.h>`). Compare dated ECEF or geodetic positions,
+  apply a supplied motion model only across different coordinate epochs, and report signed
+  local residuals. Recompute a single-base rover position with revised base coordinates.
 - **Motion prediction** (`<motionPrediction.h>`). Predict geodetic or ECEF positions from
   two dates and a velocity model. Return displacement along the starting east, north and up axes.
 - **Station motion** (`<stationMotion.h>`). Propagate a dated ECEF position at a constant velocity,

@@ -55,6 +55,7 @@ set(PUBLIC_HEADERS
         kinematics.h
         stationMotion.h
         motionPrediction.h
+        reconciliation.h
         latitudeConversion.h
         geodesicDirectResult.h
         geodesicInverseResult.h

@@ -49,7 +49,7 @@ inline namespace coordinates
 	/// @note		Inheritance from this class is not required to fulfill the datum
 	///				concept. See `is_datum` for the concept requirements.
 	//  ----------------------------------------------------------------------------
-	template<class Horizontal, class Vertical = horizontal_datum_traits<Horizontal>::reference_ellipsoid>
+	template<class Horizontal, class Vertical = typename horizontal_datum_traits<Horizontal>::reference_ellipsoid>
 	struct Datum : Horizontal, Vertical
 	{
 		static_assert(traits::is_horizontal_datum<Horizontal>, "Template parameter `Horizontal` must be a horizontal datum type.");
