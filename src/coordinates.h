@@ -70,6 +70,7 @@
 #include <stationMotion.h>
 #include <motionPrediction.h>
 #include <reconciliation.h>
+#include <shiftGrid.h>
 
 #include <bodyFrame.h>
 #include <pose.h>

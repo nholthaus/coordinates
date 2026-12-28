@@ -12,6 +12,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- **Geographic grid interpolation** (`<shiftGrid.h>`). `QuadraticGrid` evaluates a regular
+  grid with nine samples from caller-owned storage. It supports constant evaluation,
+  preserves physical units and rejects extrapolation.
 - **Survey reconciliation** (`<reconciliation.h>`). Compare dated ECEF or geodetic positions,
   apply a supplied motion model only across different coordinate epochs, and report signed
   local residuals. Recompute a single-base rover position with revised base coordinates.

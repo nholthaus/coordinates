@@ -795,6 +795,31 @@ cmake --build . --target stationMotion --config Release
 ctest -C Release -R examples.stationMotion -V
 ```
 
+## Interpolate a geographic grid
+
+Use `QuadraticGrid` for regular latitude and longitude grids whose model calls
+for biquadratic interpolation. Give the southwest node, the north and east
+increments, then the row and column counts. Keep the samples in your own
+storage. This synthetic example evaluates a grid of angular corrections.
+
+```cpp
+#include <shiftGrid.h>
+
+using namespace units::literals;
+constexpr coordinates::QuadraticGrid grid{40_deg, -80_deg, 0.5_deg, 0.25_deg, 5, 7};
+constexpr auto correction = grid.interpolate(40.75_deg, -79.375_deg,
+    [](std::size_t row, std::size_t column) {
+        return units::angle::arcseconds<>(10.0 * row + column);
+    });
+static_assert(correction.raw() == 17.5);
+```
+
+The callback reads nine nodes, west to east and then south to north. It must
+reject missing samples. Half steps select the northern or eastern node.
+At the edges the window stays inside the grid. Out-of-range queries throw
+`std::out_of_range`. Use the grid's longitude convention. There is no automatic
+wrapping. Interpolation alone does not select a datum, epoch or adjustment.
+
 ## Compare a survey with a later observation
 
 Use `SurveyPoint` to confirm the **coordinate epoch** of each position. A rover used
