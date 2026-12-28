@@ -96,6 +96,16 @@ namespace
 	};
 
 
+TEST_F(PositionAERTest, keepsDistinctLookAnglesAcrossUnits)
+{
+	using Look = PositionAER<AER::datum_type, units::angle::radians, units::length::feet>;
+	const Look look(90_deg, 0_deg, 10_ft, Boston);
+	const NED  ned(look);
+	EXPECT_UNITS_NEAR(0_m, std::get<0>(ned.point()), 1.0e-12_m);
+	EXPECT_UNITS_NEAR(3.048_m, std::get<1>(ned.point()), 1.0e-12_m);
+	EXPECT_UNITS_NEAR(0_m, std::get<2>(ned.point()), 1.0e-12_m);
+}
+
 TEST_F(PositionAERTest, prerequisites)
 {
 	// Make sure the ECEF/LLA conversions look OK

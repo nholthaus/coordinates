@@ -116,7 +116,54 @@ namespace
 	}
 
 
-	// TESTS THE  MEMBER
+	TEST_F(PositionGeodeticTest, keepsDistinctAxesAcrossStorageUnits)
+	{
+		using Geographic = PositionGeodetic<datums::ITRS2014>;
+		using Radians    = PositionGeodetic<datums::ITRS2014, units::angle::radians, units::length::feet>;
+		using Earth      = PositionECEF<datums::ITRS2014>;
+		const Radians station(0_deg, 90_deg, 10_ft, 2025_yr);
+		const Geographic degreesPoint(station);
+		EXPECT_UNITS_NEAR(0_deg, std::get<0>(degreesPoint.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(90_deg, std::get<1>(degreesPoint.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(3.048_m, std::get<2>(degreesPoint.point()), 1.0e-12_m);
+		const Earth ecef(station);
+		EXPECT_UNITS_NEAR(0_m, ecef.x(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(6378140.048_m, ecef.y(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(0_m, ecef.z(), 1.0e-8_m);
+		const Radians back(Earth(0_m, 6378140.048_m, 0_m, 2025_yr));
+		EXPECT_UNITS_NEAR(0_deg, std::get<0>(back.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(90_deg, std::get<1>(back.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(10_ft, std::get<2>(back.point()), 1.0e-8_m);
+		EXPECT_UNITS_EQ(2025_yr, back.date());
+
+		using From = Radians::reference_frame;
+		using To   = Earth::reference_frame;
+		const Radians city(42.36_deg, -71.06_deg, 50_ft, 2020_yr);
+		const Earth expected(Geographic(42.36_deg, -71.06_deg, 15.24_m, 2020_yr));
+		const auto check = [&](const CartesianTuple& xyz)
+		{
+			EXPECT_UNITS_NEAR(expected.x(), xyz.x(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(expected.y(), xyz.y(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(expected.z(), xyz.z(), 1.0e-8_m);
+		};
+		check(convert<From, To>(city.point()));
+		check(convert<From, To>(city.point(), city.frameData()));
+		check(convert<From, To>(city.point(), city.frameData(), expected.frameData()));
+		check(convert<From, To, FrameData, FrameData>(city.point(), city.frameData(), expected.frameData()));
+
+		// Also exercise runtime values, including nonzero angles of opposite signs.
+		for (int lat = -88; lat <= 88; lat += 4)
+			for (int lon = -180; lon <= 180; lon += 5)
+			{
+				const Geographic p(degrees<>(lat), degrees<>(lon), 15.24_m);
+				const Earth reference(p);
+				const Earth mixed{Radians(p)};
+				EXPECT_UNITS_NEAR(reference.x(), mixed.x(), 1.0e-8_m);
+				EXPECT_UNITS_NEAR(reference.y(), mixed.y(), 1.0e-8_m);
+				EXPECT_UNITS_NEAR(reference.z(), mixed.z(), 1.0e-8_m);
+			}
+	}
+
 	TEST_F(PositionGeodeticTest, tupleConstructor)
 	{
 		coordinates::SphericalTuple t(1.0_deg, 2.0_deg, 3.0_m);

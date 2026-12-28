@@ -12,6 +12,8 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- **Motion prediction** (`<motionPrediction.h>`). Predict geodetic or ECEF positions from
+  two dates and a velocity model. Return displacement along the starting east, north and up axes.
 - **Station motion** (`<stationMotion.h>`). Propagate a dated ECEF position at a constant velocity,
   fit east and north velocities from a station history, or interpolate them from nearby samples.
   These operations use caller-supplied observations or rates and work with terrain and geoid models disabled.
@@ -115,6 +117,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
   that verifies `find_package(coordinates)` resolves against the installed package.
 
 ### Fixed
+
+- Kept the two angles independent when converting a spherical point stored in other
+  units. Optimized MSVC builds could use the longitude for both angles in an ECEF conversion.
 
 - Ensured the Windows static library can be installed when all optional data sources are disabled.
 - Fixed the hillshade aspect computation, which used an integer-backed `dimensionless` accumulator and so

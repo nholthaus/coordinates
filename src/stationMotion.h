@@ -62,6 +62,19 @@ inline namespace coordinates
 		{
 			return julian_years<>(to.raw() - from.raw());
 		}
+
+		// Calendar dates label the frame epochs independently of the physical interval.
+		template<ecef_position P, class Frame, class Unit>
+		    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
+		[[nodiscard]] constexpr P advanceStation(P position, const Vector<Frame, Unit>& velocity, julian_years<> dt, years<> epoch)
+		{
+			const auto [vx, vy, vz] = velocity.vector();
+			position.setPoint(position.x() + vx * dt, position.y() + vy * dt, position.z() + vz * dt);
+			auto data = position.frameData();
+			data.date = epoch;
+			position.setFrameData(data);
+			return position;
+		}
 	}    // namespace motion_detail
 
 	/// Advance a dated ECEF position at constant velocity in its own realization. A negative interval
@@ -70,13 +83,7 @@ inline namespace coordinates
 	    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
 	[[nodiscard]] constexpr P propagate(P position, const Vector<Frame, Unit>& velocity, Epoch epoch)
 	{
-		const auto dt           = motion_detail::epochInterval(epoch, position.date());
-		const auto [vx, vy, vz] = velocity.vector();
-		position.setPoint(position.x() + vx * dt, position.y() + vy * dt, position.z() + vz * dt);
-		auto data = position.frameData();
-		data.date = epoch;
-		position.setFrameData(data);
-		return position;
+		return motion_detail::advanceStation(position, velocity, motion_detail::epochInterval(epoch, position.date()), epoch);
 	}
 
 	/// Components along the local east and north directions. Supply the point to fix the axes in space.

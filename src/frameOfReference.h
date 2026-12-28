@@ -1059,6 +1059,33 @@ inline namespace coordinates
 	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, frameDataFrom, FrameDataTo(frameDataFrom)); }
 
+	// Convert each axis before entering the frame graph. MSVC 19.52 /O2 can reuse
+	// the second angle for both axes when this step is inlined into the projection.
+	namespace dispatchers
+	{
+		template<class A, class B, class H>
+#if defined(_MSC_VER) && !defined(__clang__)
+		__declspec(noinline)
+#endif
+		constexpr SphericalTuple sphericalComponents(const std::tuple<A, B, H>& point)
+		{
+			const degrees<> first  = std::get<0>(point);
+			const degrees<> second = std::get<1>(point);
+			const meters<>  length = std::get<2>(point);
+			return {first, second, length};
+		}
+	}
+
+	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class... Metadata, class A, class B, class H, class... Data>
+	    requires std::same_as<typename frame_traits<FrameFrom>::tuple_type, SphericalTuple> &&
+	             (!std::same_as<std::tuple<A, B, H>, SphericalTuple>) &&
+	             std::convertible_to<const std::tuple<A, B, H>&, SphericalTuple> &&
+	             requires(const SphericalTuple& p, const Data&... data) { convert<FrameFrom, FrameTo, Metadata...>(p, data...); }
+	frame_traits<FrameTo>::tuple_type convert(const std::tuple<A, B, H>& point, const Data&... data)
+	{
+		return convert<FrameFrom, FrameTo, Metadata...>(dispatchers::sphericalComponents(point), data...);
+	}
+
 }    // namespace coordinates
 
 #endif    // framesOfReference_h__

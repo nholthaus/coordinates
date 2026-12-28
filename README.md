@@ -740,6 +740,51 @@ millimetres per Julian year, pass `2.0_mm / year` as a component of `VelocityVec
 
 Both estimators return `std::nullopt` for invalid inputs or insufficient data.
 
+### Prediction from a velocity model
+
+`predictMotion(position, from, to, model)` accepts a geodetic or ECEF point and two
+dates. The explicit start date labels the supplied components, even when the point
+has a default epoch. The result contains the new `position` in the original frame
+and units, total `east`, `north` and `up` displacements in metres along the starting
+axes, and the model's `estimate`.
+
+```cpp
+#include <coordinates.h>
+#include <chrono>
+
+using namespace coordinates;
+using namespace units::literals;
+
+struct UniformDrift
+{
+    using datum_type = datums::ITRS2014;
+    using Site = PositionECEF<datum_type>;
+    struct Estimate { VelocityVector<Site::reference_frame> velocity; };
+
+    Estimate operator()(const Site& site, units::time::years<>) const
+    {
+        const units::time::julian_years<> year(1.0);
+        return {HorizontalVelocity{20_mm / year, -10_mm / year}.at(site)};
+    }
+};
+
+const PositionGeodetic<datums::ITRS2014> site(42.36_deg, -71.06_deg, 10_m);
+const auto from = std::chrono::year{2020} / 1 / 1;
+const auto to = std::chrono::year{2025} / 1 / 1;
+const auto prediction = predictMotion(site, from, to, UniformDrift{});
+```
+
+This example uses a synthetic rate. The core library ships without a regional velocity
+field. A model receives the starting ECEF point in its own datum and the target epoch.
+Its `velocity` must be a speed vector on those same ECEF axes. The library samples it
+once and transforms the two endpoints at their respective dates. Models can return
+diagnostics alongside the velocity and report missing coverage by throwing an exception.
+
+Use two calendar dates for elapsed days divided by 365.25, or two decimal epochs
+such as `2020.0_yr` and `2025.0_yr` for exactly five Julian years. Calendar dates
+use each year's actual length to label the frame epochs. Invalid dates and nonfinite
+inputs throw `std::invalid_argument`.
+
 The [station motion example](examples/stationMotion.cpp) contains two synthetic station
 histories and just one position at a third site. It fits both histories, interpolates a
 velocity for the third site and checks its three-year displacement of 48 mm east and
