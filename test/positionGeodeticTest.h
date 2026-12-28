@@ -234,13 +234,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_nad83.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_nad83.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		PositionGeodetic<datums::NAD83> nevadaCalculated3D(nevada_wgs84);
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_nad83.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_nad83.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, implicitConversionConstructor_NAD83toWGS84)
@@ -266,13 +266,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_wgs84.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_wgs84.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		LLA nevadaCalculated3D(nevada_nad83);
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_wgs84.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_wgs84.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, implicitConversionConstructor_WGS84MSLtoWGS84)
@@ -287,7 +287,7 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_nad83.point()), std::get<0>(bostonCalculated.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_nad83.point()), std::get<1>(bostonCalculated.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated.point()), 5.0e-5_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated.point()), 5.0e-5_m);
 	}
 
 	TEST_F(PositionGeodeticTest, assignment)
@@ -479,13 +479,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_nad83.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_nad83.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		PositionGeodetic<datums::NAD83> nevadaCalculated3D = nevada_wgs84;
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_nad83.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_nad83.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, implicitConversionAssignment_NAD83toWGS84)
@@ -511,13 +511,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_wgs84.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_wgs84.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		LLA nevadaCalculated3D = nevada_nad83;
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_wgs84.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_wgs84.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, isNull)
