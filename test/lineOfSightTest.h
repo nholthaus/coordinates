@@ -212,9 +212,8 @@ inline namespace coordinates
 			const LOS  los(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m + crossing), opt);
 			const auto hit = los.terrainIntersection(90_deg, -45_deg);
 			EXPECT_FALSE(los.terrainIntersection(90_deg, -45_deg, crossing - 1_m));
-			EXPECT_TRUE(hit);
-			if (hit)
-				EXPECT_NEAR(hit->range.value(), crossing.value(), 1e-4);
+			ASSERT_TRUE(hit);
+			EXPECT_NEAR(hit->range.value(), crossing.value(), 1e-4);
 
 			// A caller can shorten the configured range but cannot extend it.
 			const LOS pastEnd(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m + cap + 1_m), opt);
