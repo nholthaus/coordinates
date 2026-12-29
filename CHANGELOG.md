@@ -96,6 +96,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Changed
 
+- Reuse three rows of elevations per block when shading large built-in DTED tiles.
+  Custom tiles keep the original sampling order within each row.
+
 - The type-level least-common-ancestor machinery (`traits::detail::depth`,
   `traits::detail::least_common_ancestor`) is now generic over a `Parent` accessor rather than hard-wired to
   a frame's `base_frame_type`, so one algorithm serves any single-parent node graph. The frame graph is

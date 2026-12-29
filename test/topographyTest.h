@@ -38,6 +38,7 @@
 #include "tileException.h"
 #include "dtedRawFileContents.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -423,6 +424,34 @@ namespace
 		const HillshadeCanvas canvas(&tile, 0.5_deg);
 		EXPECT_EQ(canvas.rows(), 3);
 		EXPECT_EQ(canvas.columns(), 1);
+	}
+
+	TEST_F(TileTest, hillshadeMatchesVirtualSampling)
+	{
+		class CountingTile final : public DTEDTile
+		{
+		public:
+			using DTEDTile::DTEDTile;
+			using DTEDTile::elevation;
+			mutable std::atomic<std::size_t> calls{0};
+
+			meters<> elevation(const degrees<>& latitude, const degrees<>& longitude) const override
+			{
+				calls.fetch_add(1, std::memory_order_relaxed);
+				return DTEDTile::elevation(latitude, longitude);
+			}
+		};
+
+		// Seven arcseconds leaves a partial interval on K2's southern and eastern edges.
+		const auto         path = test_data_file("e076_n35.dt2");
+		const DTEDTile     tile(path);
+		const CountingTile reference(path);
+		const auto         expected = hillshade(&reference, 7.0_arcsec, 29.0_deg, 113.0_deg);
+		ASSERT_EQ(expected.size(), 515u);
+		ASSERT_EQ(expected.front().size(), 515u);
+		// The sliding window samples four initial heights and four per interior column.
+		EXPECT_EQ(reference.calls.load(), 4u * (expected.front().size() - 1) * (expected.size() - 2));
+		EXPECT_EQ(hillshade(&tile, 7.0_arcsec, 29.0_deg, 113.0_deg), expected);
 	}
 
 	TEST_F(TileTest, hillshade)

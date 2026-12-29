@@ -39,11 +39,16 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <utility>
 #include <vector>
 
 #include <units.h>
 
 #include "abstractTile.h"
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED && (defined(__cpp_rtti) || defined(_CPPRTTI))
+#	include "dtedTile.h"
+#	include <typeinfo>
+#endif
 #include "point.h"
 #include "parallel.h"
 
@@ -1134,6 +1139,53 @@ inline namespace coordinates
 			// Retain the nominal scale of one nautical mile per arcminute on both axes.
 			const meters<> cellWidth  = 1.0_nmi * grid.dx.convert<arcminutes>().value();
 			const meters<> cellHeight = 1.0_nmi * grid.dy.convert<arcminutes>().value();
+
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED && (defined(__cpp_rtti) || defined(_CPPRTTI))
+			// Only the built-in DTED sampler can be reused without changing a caller's
+			// virtual elevation queries. Each block owns its output and reads a one-post rim.
+			// Keep the row loop on small grids where block scheduling can cost more than it saves.
+			constexpr int minBlockGrid = 401;
+			if (width >= minBlockGrid && height >= minBlockGrid && typeid(*tile) == typeid(DTEDTile))
+			{
+				const auto& dted = static_cast<const DTEDTile&>(*tile);
+				constexpr int blockWidth = 64, blockHeight = 32;
+				const int columns = 1 + (width - 3) / blockWidth;
+				const int rows = 1 + (height - 3) / blockHeight;
+				algorithmDetail::parallelRows(
+				        static_cast<std::size_t>(columns) * rows,
+				        [&](std::size_t block)
+				        {
+					        const int left = 1 + static_cast<int>(block % columns) * blockWidth;
+					        const int top = 1 + static_cast<int>(block / columns) * blockHeight;
+					        const int n = std::min(blockWidth, width - 1 - left);
+					        const int bottom = top + std::min(blockHeight, height - 1 - top);
+
+					        meters<> samples[3][blockWidth + 2];
+					        const auto read = [&](int row, meters<>* line)
+					        {
+						        const auto lat = grid.latitude(row);
+						        for (int k = 0; k < n + 2; ++k)
+							        line[k] = dted.elevation(lat, grid.longitude(left - 1 + k));
+					        };
+					        auto above = samples[0], middle = samples[1], below = samples[2];
+					        read(top - 1, above);
+					        read(top, middle);
+					        for (int row = top; row < bottom; ++row)
+					        {
+						        read(row + 1, below);
+						        for (int k = 0; k < n; ++k)
+							        shade[row][left + k] = hillshadeCell(above[k], above[k + 1], above[k + 2],
+							                                             middle[k], middle[k + 2],
+							                                             below[k], below[k + 1], below[k + 2],
+							                                             cellWidth, cellHeight, zenith_r, azimuth_r);
+						        std::swap(above, middle);
+						        std::swap(middle, below);
+					        }
+				        },
+				        1);
+				return shade;
+			}
+#endif
 
 			// Only the interior rows have a full 3x3 neighbourhood.
 			algorithmDetail::parallelRows(
