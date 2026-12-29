@@ -39,6 +39,7 @@
 #include "dtedRawFileContents.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -148,7 +149,6 @@ namespace
 		};
 	};
 
-	/// NOTE: TileManager tests cannot be run out of order
 	class TileManagerTest : public ::testing::Test
 	{
 	protected:
@@ -180,7 +180,11 @@ namespace
 			manager.setTileLimit(manager.maxNumTiles());
 		}
 
-		void TearDown() override {}
+		void TearDown() override
+		{
+			auto& manager = DTEDTileManager::instance();
+			manager.setTileLimit(manager.maxNumTiles());
+		}
 	};
 
 	class DTEDTest : public ::testing::Test
@@ -546,6 +550,70 @@ namespace
 		TILE_MANAGER.elevation(-12.98_deg, 141.98_deg);
 		EXPECT_FALSE(TILE_MANAGER.isLoaded(37_deg, -115_deg));
 		EXPECT_TRUE(TILE_MANAGER.isLoaded(-12.98_deg, 141.98_deg));
+	}
+
+	TEST_F(TileManagerTest, pointJustWestOfTileBoundaryStaysInItsCell)
+	{
+		auto& manager = DTEDTileManager::instance();
+		const degrees<> westOfEdge(std::nextafter(142.0, 141.0));
+		ASSERT_TRUE(manager.tile(-13_deg, 141_deg)->load());
+		EXPECT_TRUE(manager.exists(-13_deg, westOfEdge));
+		EXPECT_TRUE(manager.isLoaded(-13_deg, westOfEdge));
+	}
+
+	TEST_F(TileManagerTest, countsOnlyLoadedTiles)
+	{
+		auto& manager = DTEDTileManager::instance();
+		auto* tile    = manager.tile(-12.98_deg, 141.98_deg);
+		EXPECT_FALSE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(0u, manager.numLoadedTiles());
+		ASSERT_TRUE(tile->load());
+		EXPECT_EQ(1u, manager.numLoadedTiles());
+		ASSERT_TRUE(tile->clear());
+		EXPECT_FALSE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(0u, manager.numLoadedTiles());
+	}
+
+	TEST_F(TileManagerTest, probingMissingOrColdTilesDoesNotEvict)
+	{
+		auto& manager = DTEDTileManager::instance();
+		manager.setTileLimit(0);
+		EXPECT_FALSE(manager.isLoaded(37_deg, -115_deg));
+		manager.setTileLimit(1);
+		ASSERT_TRUE(manager.tile(-12.98_deg, 141.98_deg)->load());
+		EXPECT_FALSE(manager.isLoaded(-60_deg, 0_deg));
+		EXPECT_FALSE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_TRUE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(1u, manager.numLoadedTiles());
+	}
+
+	TEST_F(TileManagerTest, probingLoadedTilesDoesNotChangeEvictionOrder)
+	{
+		auto& manager = DTEDTileManager::instance();
+		manager.setTileLimit(2);
+		ASSERT_TRUE(manager.tile(-12.98_deg, 141.98_deg)->load());
+		ASSERT_TRUE(manager.tile(37_deg, -115_deg)->load());
+		EXPECT_TRUE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(2u, manager.numLoadedTiles());
+		ASSERT_TRUE(manager.tile(35_deg, 76_deg)->load());
+		EXPECT_TRUE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_TRUE(manager.isLoaded(35_deg, 76_deg));
+		EXPECT_FALSE(manager.isLoaded(-12.98_deg, 141.98_deg));
+	}
+
+	TEST_F(TileManagerTest, elevationAccessPromotesTileButInspectionDoesNot)
+	{
+		auto& manager = DTEDTileManager::instance();
+		manager.setTileLimit(2);
+		ASSERT_TRUE(manager.tile(-12.98_deg, 141.98_deg)->load());
+		ASSERT_TRUE(manager.tile(37_deg, -115_deg)->load());
+		(void)manager.elevation(-12.98_deg, 141.98_deg);
+		EXPECT_TRUE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_EQ(2u, manager.numLoadedTiles());
+		manager.setTileLimit(1);
+		EXPECT_TRUE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_FALSE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_EQ(1u, manager.numLoadedTiles());
 	}
 
 	TEST_F(TileManagerTest, tile)

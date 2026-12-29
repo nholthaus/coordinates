@@ -115,15 +115,18 @@ DTEDTileManager::~DTEDTileManager()
 }
 
 // --------------------------------------------------------------------------------
-// 	FUNCTION: isInMemory (public )
+// 	FUNCTION: isLoaded (public )
 // --------------------------------------------------------------------------------
 bool DTEDTileManager::isLoaded(const units::degrees<>& latitude, const units::degrees<>& longitude) const
 {
-	auto t = tile(latitude, longitude);
-	if (!t)
+	// Only cells with a southwest corner in the file grid have cache keys.
+	if (!(latitude >= -90_deg && latitude < 90_deg && longitude >= -180_deg && longitude < 180_deg))
 		return false;
 
-	return t->isLoaded();
+	// A probe must not insert a lazy tile or change eviction order.
+	const auto& cache = m_tileCache;
+	const auto  index = indexFromLatLon(latitude, longitude);
+	return cache.count(index) && cache.peek(index).isLoaded();
 }
 
 // --------------------------------------------------------------------------------
@@ -215,8 +218,10 @@ bool DTEDTileManager::exists(const units::degrees<>& latitude, const units::degr
 // --------------------------------------------------------------------------------
 size_t DTEDTileManager::indexFromLatLon(units::degrees<> latitude, units::degrees<> longitude)
 {
-	return static_cast<size_t>(std::floor((90.0 - std::floor(latitude.to<long double>()) - 1.0))) * 360u
-		+ static_cast<size_t>(std::floor((180_deg + longitude).to<long double>()));
+	// Floor before adding the offset so rounding cannot select the cell to the east.
+	const auto row = static_cast<size_t>(89.0 - std::floor(latitude.value()));
+	const auto col = static_cast<size_t>(180.0 + std::floor(longitude.value()));
+	return row * 360u + col;
 }
 
 // --------------------------------------------------------------------------------
@@ -255,7 +260,13 @@ size_t DTEDTileManager::numTiles() const
 // --------------------------------------------------------------------------------
 size_t DTEDTileManager::numLoadedTiles() const
 {
-	return m_tileCache.size();
+	// Callers can load or clear a borrowed tile directly.
+	const auto& cache  = m_tileCache;
+	size_t      loaded = 0;
+	for (const auto& entry : cache)
+		if (entry.isLoaded())
+			++loaded;
+	return loaded;
 }
 
 // --------------------------------------------------------------------------------

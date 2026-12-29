@@ -127,6 +127,11 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Fixed
 
+- Checking whether a DTED tile is loaded no longer inserts or evicts a tile,
+  promotes it in the cache, or throws for missing coverage. The loaded count
+  excludes unopened and cleared tiles. Longitudes just west of a cell boundary
+  stay in the western cell.
+
 - Search terrain through the last interval, including ranges shorter than the first
   step. Aim, refine and report heights with the same curvature setting. Terrain
   intersections still depend on sampling and can miss features between samples.
