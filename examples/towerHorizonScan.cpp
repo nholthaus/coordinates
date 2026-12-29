@@ -29,17 +29,18 @@
 //
 // A ground RF site: a short tower stands on a hilltop and sweeps a horizontal beam (0 deg elevation) through
 // a full 360 deg azimuth turn. Each azimuth the site emits a level ray (`site.ray(az, 0)`), the ray is marched
-// to the terrain (`terrainIntersection(ray)`), and the first intersection is a radio line-of-sight / horizon-
-// mask point. The yellow ray TERMINATES at the terrain hit when a ridge occludes it, and runs to the tile edge
-// when the beam clears the terrain; the red hits ACCUMULATE into the RF horizon footprint. The scan is a full
+// against the selected terrain directory, and the first intersection is a radio line-of-sight / horizon-
+// mask point. A yellow ray ends at a terrain hit or runs to the tile edge after a complete search. Grey
+// indicates a direction with incomplete coverage. The red hits form the RF horizon footprint. The scan is a full
 // 360 deg over a footprint painted before any frame is drawn, so the video loops seamlessly.
 //
 // Every geometric and rendering step is a library call: `PositionGeodetic::ray` (a look-angle ray from the
-// site), the free `terrainIntersection` (the geodesic terrain march), and `topography::HillshadeCanvas` (the
+// site), `LineOfSight::tryTerrainIntersection` (the geodesic terrain march), and `topography::HillshadeCanvas` (the
 // colorized hillshade, the lat/lon->pixel projection, and the ray/dot drawing).
 //
 //--------------------------------------------------------------------------------------------------
 
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -60,12 +61,12 @@ using namespace units::literals;
 using Wgs = WGS84_G1674;
 using Lla = PositionGeodetic<Wgs>;
 
-// One resolved azimuth: the ray endpoint pixel and, when a ridge occludes the beam, the red terrain-hit pixel.
+enum class BeamStatus { Blocked, Clear, Unknown };
+
 struct Beam
 {
-	Pixel ray;        ///< where the yellow ray ends (the terrain hit if blocked, else the tile edge)
-	Pixel hit;        ///< the terrain-hit pixel (valid only when blocked)
-	bool  blocked;    ///< true when a ridge terminates the beam short of the tile edge
+	Pixel      end;    ///< Terrain hit or a direction clipped to the tile edge
+	BeamStatus status;
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -96,9 +97,9 @@ static void writePpm(const std::filesystem::path& path, const Image& image)
 static Image drawFrame(const Image& footprint, Pixel antennaPixel, const Beam& beam)
 {
 	Image frame = footprint;
-	frame.line(antennaPixel, beam.ray, Color{255, 240, 0});    // the swept beam, yellow
-	if (beam.blocked)
-		frame.disc(beam.hit, 1, Color{255, 40, 40});           // terrain-hit terminus, red, over the ray
+	frame.line(antennaPixel, beam.end, beam.status == BeamStatus::Unknown ? Color{160, 160, 160} : Color{255, 240, 0});
+	if (beam.status == BeamStatus::Blocked)
+		frame.disc(beam.end, 1, Color{255, 40, 40});
 	frame.disc(antennaPixel, 5, Color{255, 255, 255});         // antenna, white (over any ray pixels)
 	frame.disc(antennaPixel, 2, Color{0, 0, 0});
 	return frame;
@@ -128,6 +129,8 @@ int main(const int argc, char** argv)
 	const auto                    floorElev = tile.elevation(siteLat, siteLon);
 	const Lla                     antenna(siteLat, siteLon, floorElev + towerHeight);
 	const Pixel                   antennaPixel = canvas.project(siteLat, siteLon);
+	const Terrain                 terrain{DTEDTiles{std::filesystem::absolute(tilePath).parent_path()}};
+	const LineOfSight             los(antenna, terrain, LineOfSightOptions{});
 
 	std::cout << "=== Tower RF horizon scan ===\n"
 	          << std::format("Tower: {:.4f}, {:.4f}  floor {:.0f} m + {:.0f} ft antenna\n", siteLat.value(), siteLon.value(), floorElev.value(), towerHeight.value())
@@ -136,20 +139,16 @@ int main(const int argc, char** argv)
 	// One full turn -- the last frame's ray meets the first frame's, so the video loops seamlessly.
 	const auto azimuths = std::views::iota(0, 360);
 
-	// Resolve every azimuth once: the ray endpoint pixel (the terrain hit if blocked, else a far point the canvas
-	// clips to the tile edge) and, when blocked, the red hit pixel. Painting the WHOLE footprint before any frame
-	// makes the footprint identical on every frame, so only the yellow ray moves -- a seamless loop.
+	// Resolve each azimuth once. A ray that runs beyond the available data has an unknown horizon.
 	const auto resolve = [&](int azimuth) -> Beam
 	{
-		const auto beam = ray(antenna, units::angle::degrees<>(azimuth), 0.0_deg);    // level, azimuth `azimuth`
-		const auto hit  = terrainIntersection(beam);
-		if (hit.has_value())
-		{
-			const Pixel terrain = canvas.project(hit->hit);    // the terrain-hit point projects directly
-			return Beam{terrain, terrain, true};               // the ray terminates at the terrain hit
-		}
-		// Open horizon: draw the beam far along its direction; the canvas clips the line to the tile edge.
-		return Beam{canvas.project(Lla(beam.pointAt(300000.0_m))), antennaPixel, false};
+		const auto beam   = ray(antenna, units::angle::degrees<>(azimuth), 0.0_deg);
+		const auto result = los.tryTerrainIntersection(beam);
+		if (result && *result)
+			return {canvas.project((*result)->hit), BeamStatus::Blocked};
+		if (!result && result.error() != TerrainError::OutsideCoverage && result.error() != TerrainError::NoData && result.error() != TerrainError::Ocean)
+			throw TerrainException(result.error());
+		return {canvas.project(Lla(beam.pointAt(300000.0_m))), result ? BeamStatus::Clear : BeamStatus::Unknown};
 	};
 	std::vector<Beam> beams;
 	beams.reserve(360);
@@ -159,8 +158,8 @@ int main(const int argc, char** argv)
 	// The base every frame draws over: the finished red footprint + the white antenna marker.
 	Image footprint = canvas.blank();
 	for (const Beam& beam : beams)
-		if (beam.blocked)
-			footprint.plot(beam.hit, Color{255, 40, 40});
+		if (beam.status == BeamStatus::Blocked)
+			footprint.plot(beam.end, Color{255, 40, 40});
 	footprint.disc(antennaPixel, 5, Color{255, 255, 255});
 	footprint.disc(antennaPixel, 2, Color{0, 0, 0});
 
@@ -170,9 +169,10 @@ int main(const int argc, char** argv)
 
 	writePpm(outPath, footprint);
 
-	const auto hits = std::ranges::count_if(beams, [](const Beam& beam) { return beam.blocked; });
-	std::cout << std::format("Beam hits (blocked by terrain): {}   open (ran off-tile): {}\n", hits, std::ssize(beams) - hits)
-	          << "White = antenna, yellow = swept beam, red = accumulated terrain line-of-sight footprint.\n"
+	const auto hits    = std::ranges::count(beams, BeamStatus::Blocked, &Beam::status);
+	const auto unknown = std::ranges::count(beams, BeamStatus::Unknown, &Beam::status);
+	std::cout << std::format("Beam hits: {}   clear within range: {}   incomplete coverage: {}\n", hits, std::ssize(beams) - hits - unknown, unknown)
+	          << "White = antenna, yellow = swept beam, grey = unknown horizon, red = terrain hits.\n"
 	          << std::format("Still: {}{}\n", outPath.string(), frameDir.empty() ? "" : "   (frames in the given dir)");
 	return 0;
 }

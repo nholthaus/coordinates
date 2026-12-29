@@ -34,11 +34,14 @@
 #include <interpolate.h>
 
 #include <algorithm>
-#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstring>
 #include <fstream>
 #include <regex>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #include <limits>
 
@@ -99,6 +102,7 @@ bool DTEDTile::isLoaded() const
 // --------------------------------------------------------------------------------
 bool DTEDTile::load() const
 {
+	m_data.clear();
 	if (m_filePath.empty())
 		throw tile_invalid("Tile path is empty.", __FILE__, __LINE__);
 
@@ -112,58 +116,67 @@ bool DTEDTile::load() const
 
 	dtedFile.seekg(0, std::ios::end);
 	const std::streamsize fileSize = dtedFile.tellg();
-	if (fileSize <= 0)
-		throw tile_invalid("Tile \"" + m_filePath.string() + "\" appears to be empty.", __FILE__, __LINE__);
+	using Header = DTEDRawFileContents<1, 1>;
+	constexpr auto headerSize = offsetof(Header, dataRecord);
+	Header header;
 	dtedFile.seekg(0, std::ios::beg);
+	if (fileSize < static_cast<std::streamsize>(headerSize) || !dtedFile.read(reinterpret_cast<char*>(&header), headerSize))
+		throw tile_exception("Incomplete DTED header.", __FILE__, __LINE__);
 
-	m_data.resize(static_cast<size_t>(fileSize));
-	if (!dtedFile.read(reinterpret_cast<char*>(m_data.data()), fileSize))
-		throw tile_invalid("Tile \"" + m_filePath.string() + "\" could not be read.", __FILE__, __LINE__);
+	const auto& uhl = header.userHeaderLabel;
+	const auto& dsi = header.dataSetIndentificationRecord;
+	if (std::string_view(uhl.UHL, 3) != "UHL" || std::string_view(dsi.DSI, 3) != "DSI")
+		throw tile_exception("Invalid DTED header.", __FILE__, __LINE__);
 
-	// set the basic metadata parameters
-	using DTEDFileMask = DTEDRawFileContents<1, 1>*;		// this mask is suitable for reading header data, but NOT elevation data!
-	auto DTEDDataPtr = reinterpret_cast<DTEDFileMask>(m_data.data());
-	m_metadata.setSouthwestLatitude(decimalDegreeFromDtedDegree(DTEDDataPtr->dataSetIndentificationRecord.latitideOfSWCorner,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.latitideOfSWCorner)));
-	m_metadata.setSouthwestLongitude(decimalDegreeFromDtedDegree(DTEDDataPtr->dataSetIndentificationRecord.longitudeOfSWCorner,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.longitudeOfSWCorner)));
-	m_metadata.setNortheastLatitude(decimalDegreeFromDtedDegree(DTEDDataPtr->dataSetIndentificationRecord.latitideOfNECorner,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.latitideOfNECorner)));
-	m_metadata.setNortheastLongitude(decimalDegreeFromDtedDegree(DTEDDataPtr->dataSetIndentificationRecord.longitudeOfNECorner,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.longitudeOfNECorner)));
-
-	m_metadata.setFilePath(m_filePath.string());
-
-	m_metadata.setDataType(std::string(DTEDDataPtr->dataSetIndentificationRecord.nimaSeriesDesignator,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.nimaSeriesDesignator)));
-
-	m_metadata.setLatitudeResolution(decimalDegreeFromDtedTenthsec(DTEDDataPtr->dataSetIndentificationRecord.latitudeInterval,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.latitudeInterval)));
-	m_metadata.setLongitudeResolution(decimalDegreeFromDtedTenthsec(DTEDDataPtr->dataSetIndentificationRecord.longitudeInterval,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.longitudeInterval)));
-
-	// get number of lat/lon database entries from the header data
-	auto parseUll = [](const char* ptr, size_t len) -> unsigned long long
+	// Counts and intervals are fixed-width decimal fields, sometimes padded with spaces.
+	const auto number = [](const char (&field)[4]) -> size_t
 	{
-		std::string s(ptr, ptr + len);
-		// DTED fields are space padded; keep only digits
-		s.erase(std::ranges::remove_if(s, [](unsigned char c) { return !std::isdigit(c); }).begin(), s.end());
-		if (s.empty())
-			return 0ull;
-		try
-		{
-			return std::stoull(s);
-		}
-		catch (...)
-		{
-			return 0ull;
-		}
+		std::string_view text(field, sizeof(field));
+		while (!text.empty() && text.front() == ' ')
+			text.remove_prefix(1);
+		while (!text.empty() && text.back() == ' ')
+			text.remove_suffix(1);
+
+		size_t value = 0;
+		const auto end = text.data() + text.size();
+		const auto [ptr, error] = std::from_chars(text.data(), end, value);
+		if (error != std::errc{} || ptr != end)
+			throw tile_exception("Invalid DTED grid field.", __FILE__, __LINE__);
+		return value;
 	};
 
-	m_metadata.setNumLatitudeLines(parseUll(reinterpret_cast<DTEDFileMask>(m_data.data())->dataSetIndentificationRecord.numLatitudeLines,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.numLatitudeLines)));
-	m_metadata.setNumLongitudeLines(parseUll(reinterpret_cast<DTEDFileMask>(m_data.data())->dataSetIndentificationRecord.numLongitudeLines,
-		sizeof(DTEDDataPtr->dataSetIndentificationRecord.numLongitudeLines)));
+	const auto rows = number(dsi.numLatitudeLines);
+	const auto columns = number(dsi.numLongitudeLines);
+	// A full one-degree grid spans 36000 tenths of an arcsecond along each axis.
+	if (rows < 2 || columns < 2 || rows != number(uhl.numLatitudeLines) || columns != number(uhl.numLongitudeLines) ||
+	    number(uhl.latitudeDataInterval) != number(dsi.latitudeInterval) || number(uhl.longitudeDataInterval) != number(dsi.longitudeInterval) ||
+	    (rows - 1) * number(dsi.latitudeInterval) != 36000 || (columns - 1) * number(dsi.longitudeInterval) != 36000)
+		throw tile_exception("Inconsistent DTED grid dimensions.", __FILE__, __LINE__);
+
+	const auto recordSize = sizeof(Header::DataRecord) + (rows - 1) * sizeof(int16_t);
+	if (fileSize != static_cast<std::streamsize>(headerSize + columns * recordSize))
+		throw tile_exception("DTED file size does not match its grid dimensions.", __FILE__, __LINE__);
+
+	m_metadata.setSouthwestLatitude(decimalDegreeFromDtedDegree(dsi.latitideOfSWCorner, sizeof(dsi.latitideOfSWCorner)));
+	m_metadata.setSouthwestLongitude(decimalDegreeFromDtedDegree(dsi.longitudeOfSWCorner, sizeof(dsi.longitudeOfSWCorner)));
+	m_metadata.setNortheastLatitude(decimalDegreeFromDtedDegree(dsi.latitideOfNECorner, sizeof(dsi.latitideOfNECorner)));
+	m_metadata.setNortheastLongitude(decimalDegreeFromDtedDegree(dsi.longitudeOfNECorner, sizeof(dsi.longitudeOfNECorner)));
+	if (m_metadata.northeastLatitude() - m_metadata.southwestLatitude() != height() ||
+	    m_metadata.northeastLongitude() - m_metadata.southwestLongitude() != width())
+		throw tile_exception("Invalid DTED tile extent.", __FILE__, __LINE__);
+	m_metadata.setFilePath(m_filePath.string());
+	m_metadata.setDataType(std::string(dsi.nimaSeriesDesignator, sizeof(dsi.nimaSeriesDesignator)));
+	m_metadata.setLatitudeResolution(decimalDegreeFromDtedTenthsec(dsi.latitudeInterval, sizeof(dsi.latitudeInterval)));
+	m_metadata.setLongitudeResolution(decimalDegreeFromDtedTenthsec(dsi.longitudeInterval, sizeof(dsi.longitudeInterval)));
+	m_metadata.setNumLatitudeLines(rows);
+	m_metadata.setNumLongitudeLines(columns);
+
+	// Publish the cache only once every advertised record has been read.
+	std::vector<std::byte> data(static_cast<size_t>(fileSize));
+	std::memcpy(data.data(), &header, headerSize);
+	if (!dtedFile.read(reinterpret_cast<char*>(data.data() + headerSize), fileSize - static_cast<std::streamsize>(headerSize)))
+		throw tile_exception("Incomplete DTED data records.", __FILE__, __LINE__);
+	m_data = std::move(data);
 
 	return true;
 }
@@ -211,35 +224,37 @@ meters<> DTEDTile::elevation(const degrees<>& latitude, const degrees<>& longitu
 			__FILE__, __LINE__);
 	}
 
-	// get latitude index.to<double>()s (with decimals)
-	double latX = (latitude - m_metadata.southwestLatitude()) / m_metadata.latitudeResolution();
-	double lonY = (longitude - m_metadata.southwestLongitude()) / m_metadata.longitudeResolution();
-
-	// find the lat/lon index (integer)
-	unsigned int latIndex = static_cast<unsigned int>(floor(latX));
-	unsigned int lonIndex = static_cast<unsigned int>(floor(lonY));
-
-	// interpolation x,y
-	double xVal = (latX - latIndex);
-	double yVal = (lonY - lonIndex);
-
-	// create surface of points to interpolate with. Use nearest-neighbor extrapolation on the edges
-	interpolationMatrix<double> elevationSurface;
-	constexpr size_t interpolationDimension = elevationSurface.size();
-
-	for (int i = 0; i < static_cast<int>(interpolationDimension); ++i)
+	// Subtracting a large origin in degrees can put an exact post just off its
+	// grid line. Bound that round-off in post units before selecting neighbours.
+	const auto gridIndex = [](degrees<> coordinate, degrees<> origin, degrees<> interval)
 	{
-		int row = latIndex + (i - 1);
-		row = ((row < 0) ? 0 : row);																// if the row is less than 0, copy the nearest neighbor (i.e. repeat 0)
-		row = ((row >= static_cast<int>(m_metadata.numLatitudeLines())) ? static_cast<int>(m_metadata.numLatitudeLines()) - 1 : row);					// if the row is on the right edge, copy the right pixel
+		const double index = (coordinate - origin) / interval;
+		const double nearest = std::round(index);
+		const double tolerance = 4 * std::numeric_limits<double>::epsilon() *
+		                         std::max(1.0, std::abs(coordinate.value())) / interval.value();
+		return std::abs(index - nearest) <= tolerance ? nearest : index;
+	};
+	const double latX = gridIndex(latitude, m_metadata.southwestLatitude(), m_metadata.latitudeResolution());
+	const double lonY = gridIndex(longitude, m_metadata.southwestLongitude(), m_metadata.longitudeResolution());
+	const int latIndex = static_cast<int>(latX);
+	const int lonIndex = static_cast<int>(lonY);
+	const double xVal = latX - latIndex;
+	const double yVal = lonY - lonIndex;
 
-		for (int j = 0; j < static_cast<int>(interpolationDimension); ++j)
+	// At a grid line the cubic reduces to its central post on that axis. Do
+	// not read void neighbours whose weight is zero. Repeat posts at edges.
+	interpolationMatrix<double> elevationSurface{};
+	constexpr int dimension = static_cast<int>(elevationSurface.size());
+	for (int i = 0; i < dimension; ++i)
+	{
+		if (xVal == 0 && i != 1)
+			continue;
+		const int row = std::clamp(latIndex + i - 1, 0, static_cast<int>(m_metadata.numLatitudeLines()) - 1);
+		for (int j = 0; j < dimension; ++j)
 		{
-			int column = lonIndex + (j - 1);
-			column = ((column < 0) ? 0 : column);													// if the index is negative, repeat the left-edge pixel
-			column = ((column >= static_cast<int>(m_metadata.numLongitudeLines())) ? static_cast<int>(m_metadata.numLongitudeLines()) - 1 : column);		// on the right edge, repeat the right-edge pixel
-
-			// query the LUT
+			if (yVal == 0 && j != 1)
+				continue;
+			const int column = std::clamp(lonIndex + j - 1, 0, static_cast<int>(m_metadata.numLongitudeLines()) - 1);
 			elevationSurface[i][j] = elevationFromIndex(row, column);
 		}
 	}

@@ -35,11 +35,22 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <stdexcept>
 #include <filesystem>
 #include <string>
 #include <vector>
 
 using namespace units::literals;
+
+namespace
+{
+	// Southwest corner of a one-degree cell, indexed from north to south.
+	constexpr size_t cellIndex(int south, int west)
+	{
+		return static_cast<size_t>((89 - south) * 360 + (west + 180));
+	}
+}
 
 // --------------------------------------------------------------------------------
 // 	FUNCTION: instance (public )
@@ -53,7 +64,9 @@ DTEDTileManager& DTEDTileManager::instance()
 // --------------------------------------------------------------------------------
 // 	FUNCTION: DTEDTileManager (public )
 // --------------------------------------------------------------------------------
-DTEDTileManager::DTEDTileManager() : m_numTiles(0)
+DTEDTileManager::DTEDTileManager() : DTEDTileManager(resolve_dted_root()) {}
+
+DTEDTileManager::DTEDTileManager(const std::filesystem::path& root) : m_numTiles(0)
 {
 	// make 360x180 tile grid
 	auto tileHeight = tile_type().height();
@@ -66,9 +79,7 @@ DTEDTileManager::DTEDTileManager() : m_numTiles(0)
 	m_tileGrid.resize(gridSize);
 	m_tileCache.reserve(gridSize);
 
-	auto tiles = searchRecursivelyForFiles(
-		std::filesystem::path(resolve_dted_root()),
-		std::vector<std::string>{"dt0", "dt1", "dt2"});
+	const auto tiles = searchRecursivelyForFiles(root.empty() ? root : std::filesystem::absolute(root), {"dt0", "dt1", "dt2"});
 
 	m_numTiles = tiles.size();
 
@@ -81,21 +92,20 @@ DTEDTileManager::DTEDTileManager() : m_numTiles(0)
 		if (!std::regex_match(s, m, rx) || m.size() != 6)
 			continue;
 
-		units::degrees longitude(std::stod(m[2].str()));
+		int longitude = std::stoi(m[2].str());
 		if (m[1].str() == "W" || m[1].str() == "w")
-			longitude = -1 * longitude;
+			longitude = -longitude;
 
-		units::degrees latitude(std::stod(m[4].str()));
+		int latitude = std::stoi(m[4].str());
 		if (m[3].str() == "S" || m[3].str() == "s")
-			latitude = -1 * latitude;
+			latitude = -latitude;
 
 		// A filename identifies the southwest corner of a one-degree cell.
-		if (latitude < -90_deg || latitude >= 90_deg || longitude < -180_deg || longitude >= 180_deg)
+		if (latitude < -90 || latitude >= 90 || longitude < -180 || longitude >= 180)
 			continue;
 
 		const int level = (m[5].str().empty()) ? -1 : (m[5].str()[0] - '0');
-		const size_t idx = indexFromLatLon(latitude, longitude);
-		auto& rec = m_tileGrid[idx];
+		auto& rec = m_tileGrid[cellIndex(latitude, longitude)];
 
 		// Choose the best (highest level) available tile for this 1x1 degree cell.
 		if (rec.filePath.empty() || level > rec.level)
@@ -119,14 +129,42 @@ DTEDTileManager::~DTEDTileManager()
 // --------------------------------------------------------------------------------
 bool DTEDTileManager::isLoaded(const units::degrees<>& latitude, const units::degrees<>& longitude) const
 {
-	// Only cells with a southwest corner in the file grid have cache keys.
-	if (!(latitude >= -90_deg && latitude < 90_deg && longitude >= -180_deg && longitude < 180_deg))
+	const auto cell = cellAt(latitude, longitude);
+	if (!cell)
 		return false;
 
+	const std::lock_guard lock(m_cacheMutex);
 	// A probe must not insert a lazy tile or change eviction order.
 	const auto& cache = m_tileCache;
-	const auto  index = indexFromLatLon(latitude, longitude);
-	return cache.count(index) && cache.peek(index).isLoaded();
+	return cache.count(cell->index) && cache.peek(cell->index).isLoaded();
+}
+
+// --------------------------------------------------------------------------------
+// 	FUNCTION: sample (public )
+// --------------------------------------------------------------------------------
+TerrainResult<units::meters<>> DTEDTileManager::sample(const units::degrees<>& latitude, const units::degrees<>& longitude) const
+{
+	const auto cell = cellAt(latitude, longitude);
+	if (!cell)
+		return std::unexpected(cell.error());
+
+	try
+	{
+		// Keep the tile resident throughout lazy loading and interpolation.
+		const std::lock_guard lock(m_cacheMutex);
+		if (m_tileCache.capacity() == 0)
+			return DTEDTile(m_tileGrid[cell->index].filePath).elevation(latitude, cell->longitude);
+		return cachedTile(cell->index).elevation(latitude, cell->longitude);
+	}
+	catch (const TerrainException& e)
+	{
+		return std::unexpected(e.error());
+	}
+	catch (const std::runtime_error&)
+	{
+		// A file was indexed but could not be read as the requested tile.
+		return std::unexpected(TerrainError::ReadFailure);
+	}
 }
 
 // --------------------------------------------------------------------------------
@@ -134,10 +172,12 @@ bool DTEDTileManager::isLoaded(const units::degrees<>& latitude, const units::de
 // --------------------------------------------------------------------------------
 units::meters<> DTEDTileManager::elevation(const units::degrees<>& latitude, const units::degrees<>& longitude) const
 {
-	if (!exists(latitude, longitude))
+	const auto height = sample(latitude, longitude);
+	if (height)
+		return *height;
+	if (height.error() == TerrainError::OutsideCoverage)
 		return 0.0_m;
-
-	return tile(latitude, longitude)->elevation(latitude, longitude);
+	throw TerrainException(height.error());
 }
 
 // --------------------------------------------------------------------------------
@@ -145,26 +185,29 @@ units::meters<> DTEDTileManager::elevation(const units::degrees<>& latitude, con
 // --------------------------------------------------------------------------------
 AbstractTile* DTEDTileManager::tile(const units::degrees<>& latitude, const units::degrees<>& longitude) const
 {
-	const size_t index = indexFromLatLon(latitude, longitude);
+	const auto cell = cellAt(latitude, longitude);
+	if (!cell && cell.error() == TerrainError::InvalidLocation)
+		throw tile_out_of_bounds("Invalid DTED location", __FILE__, __LINE__);
+	if (!cell)
+		throw tile_invalid("The requested DTED tile could not be found", __FILE__, __LINE__);
 
-	// if the tile isn't already cached, than cache it.
+	const std::lock_guard lock(m_cacheMutex);
+	if (m_tileCache.capacity() == 0)
+		throw tile_invalid("Cannot borrow a tile when caching is disabled", __FILE__, __LINE__);
+	return &cachedTile(cell->index);
+}
+
+DTEDTile& DTEDTileManager::cachedTile(size_t index) const
+{
 	if (!m_tileCache.count(index))
 	{
-		// find its location on disc
-		if (!m_tileGrid[index].filePath.empty() && std::filesystem::is_regular_file(m_tileGrid[index].filePath))
-		{
-			// load it into the cache. Once the cache is full, this will automatically remove
-			// the oldest one.
-			m_tileCache.emplace(index, m_tileGrid[index].filePath);
-		} 
-		// uh-oh, we don't have this tile anywhere
-		else
-		{
+		const auto& path = m_tileGrid[index].filePath;
+		if (path.empty() || !std::filesystem::is_regular_file(path))
 			throw tile_invalid("The requested DTED tile could not be found", __FILE__, __LINE__);
-		}
+		m_tileCache.emplace(index, path);
 	}
 
-	return &m_tileCache.at(index);
+	return m_tileCache.at(index);
 }
 
 // --------------------------------------------------------------------------------
@@ -210,18 +253,40 @@ std::vector<std::filesystem::path> DTEDTileManager::searchRecursivelyForFiles(
 // --------------------------------------------------------------------------------
 bool DTEDTileManager::exists(const units::degrees<>& latitude, const units::degrees<>& longitude) const
 {
-	return (!m_tileGrid[indexFromLatLon(latitude, longitude)].filePath.empty());
+	const auto cell = cellAt(latitude, longitude);
+	return cell.has_value();
 }
 
 // --------------------------------------------------------------------------------
-// 	FUNCTION: indexFromLongitude ()
+// 	FUNCTION: cellAt (private )
 // --------------------------------------------------------------------------------
-size_t DTEDTileManager::indexFromLatLon(units::degrees<> latitude, units::degrees<> longitude)
+TerrainResult<DTEDTileManager::Cell> DTEDTileManager::cellAt(units::degrees<> latitude, units::degrees<> longitude) const
 {
-	// Floor before adding the offset so rounding cannot select the cell to the east.
-	const auto row = static_cast<size_t>(89.0 - std::floor(latitude.value()));
-	const auto col = static_cast<size_t>(180.0 + std::floor(longitude.value()));
-	return row * 360u + col;
+	if (!(std::abs(latitude.value()) <= 90 && std::abs(longitude.value()) <= 180))
+		return std::unexpected(TerrainError::InvalidLocation);
+
+	// The north pole is the final post of N89. Both dateline spellings select W180.
+	if (longitude.value() == 180)
+		longitude = -180_deg;
+	// Floor before shifting the origin so a value just below 180 cannot round into the next row.
+	const int south = latitude.value() == 90 ? 89 : static_cast<int>(std::floor(latitude.value()));
+	const int west = static_cast<int>(std::floor(longitude.value()));
+	const auto index = cellIndex(south, west);
+	if (!m_tileGrid[index].filePath.empty())
+		return Cell{index, longitude};
+
+	// Adjacent tiles duplicate their edge posts. Only an exact edge or corner can use one.
+	const bool onMeridian = longitude.value() == west;
+	const bool onParallel = latitude.value() == south && south > -90;
+	const int previousWest = west == -180 ? 179 : west - 1;
+	const auto previousLongitude = west == -180 ? 180_deg : longitude;
+	if (onMeridian && !m_tileGrid[cellIndex(south, previousWest)].filePath.empty())
+		return Cell{cellIndex(south, previousWest), previousLongitude};
+	if (onParallel && !m_tileGrid[cellIndex(south - 1, west)].filePath.empty())
+		return Cell{cellIndex(south - 1, west), longitude};
+	if (onMeridian && onParallel && !m_tileGrid[cellIndex(south - 1, previousWest)].filePath.empty())
+		return Cell{cellIndex(south - 1, previousWest), previousLongitude};
+	return std::unexpected(TerrainError::OutsideCoverage);
 }
 
 // --------------------------------------------------------------------------------
@@ -229,6 +294,7 @@ size_t DTEDTileManager::indexFromLatLon(units::degrees<> latitude, units::degree
 // --------------------------------------------------------------------------------
 void DTEDTileManager::setTileLimit(size_t limit)
 {
+	const std::lock_guard lock(m_cacheMutex);
 	if (limit < m_tileCache.capacity())
 	{
 		m_tileCache.shrink(limit);
@@ -242,8 +308,9 @@ void DTEDTileManager::setTileLimit(size_t limit)
 // --------------------------------------------------------------------------------
 // 	FUNCTION: tileLimit (public )
 // --------------------------------------------------------------------------------
-size_t DTEDTileManager::tileLimit() const 
+size_t DTEDTileManager::tileLimit() const
 {
+	const std::lock_guard lock(m_cacheMutex);
 	return m_tileCache.capacity();
 }
 
@@ -260,6 +327,7 @@ size_t DTEDTileManager::numTiles() const
 // --------------------------------------------------------------------------------
 size_t DTEDTileManager::numLoadedTiles() const
 {
+	const std::lock_guard lock(m_cacheMutex);
 	// Callers can load or clear a borrowed tile directly.
 	const auto& cache  = m_tileCache;
 	size_t      loaded = 0;

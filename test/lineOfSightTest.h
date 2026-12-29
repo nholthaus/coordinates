@@ -246,7 +246,7 @@ inline namespace coordinates
 		{
 			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
 			{
-				if (longitude < 0.0002_deg)    // The 30 m endpoint is covered, the 15 m midpoint is not.
+				if (longitude > 0.0001_deg && longitude < 0.0002_deg)    // Only the 15 m midpoint is missing.
 					throw std::out_of_range("Missing terrain");
 				return 100_m;
 			}
@@ -390,6 +390,41 @@ inline namespace coordinates
 			auto [r, g, b]        = test::pixelAt(rgb, w, row, col);
 			EXPECT_GT(r, g);
 			EXPECT_GE(r, b);
+		}
+	}
+
+	TEST(LineOfSightTerrain, LeavesUnresolvedPixelsUntinted)
+	{
+		struct SparseSurface
+		{
+			using Reading = Elevation<horizontalDatums::WGS84_G1674, geoids::EGM96, TerrainSurface::Ground>;
+			TerrainResult<Reading> sample(angles::Latitude, angles::Longitude lon) const
+			{
+				if (lon.raw() > 0.04 && lon.raw() < 0.06)
+					return std::unexpected(TerrainError::NoData);
+				return Reading{0_m};
+			}
+		};
+		test::SyntheticTile tile(0_deg, 0_deg, 0.1_deg, 0.1_deg, 0.01_deg, 0.05_deg, 200_m);
+		LineOfSightOptions options;
+		options.useEarthCurvature = false;
+		options.threadCount = 2;
+		const PositionGeodetic<datums::WGS84_G1674> observer(0.05_deg, 0.02_deg, 50_m);
+		const LineOfSight los(observer, Terrain{SparseSurface{}}, options);
+		const auto path = std::filesystem::temp_directory_path() / "coordinates_los_missing.ppm";
+		los.saveViewshedOverlayPPM(&tile, 0.01_deg, path.string());
+
+		std::size_t width{}, height{};
+		std::vector<std::uint8_t> rgb;
+		test::readPpmP6(path, width, height, rgb);
+		std::filesystem::remove(path);
+		ASSERT_EQ(11u, width);
+		ASSERT_EQ(11u, height);
+		for (const auto column : {5u, 8u})    // Missing target and missing intermediate sample.
+		{
+			const auto [r, g, b] = test::pixelAt(rgb, width, 5, column);
+			EXPECT_EQ(r, g);
+			EXPECT_EQ(r, b);
 		}
 	}
 

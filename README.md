@@ -1227,162 +1227,120 @@ for (auto& t : targets) {
 
 ## Thread Safety and Concurrency
 
-- Point types are immutable
-- Terrain access is thread-safe
-- Suitable for parallel LOS analysis
-
----
-# DTED (Digital Terrain Elevation Data)
-
-This section documents terrain support in the **Coordinates** library as implemented through the
-`Topography` abstraction and the DTED-backed implementation. All descriptions below are derived
-directly from the public headers and avoid undocumented behavior.
+DTED sampling keeps a tile in the cache for the duration of the read. A pointer
+from `DTEDTileManager::tile` is borrowed. Keep other users from evicting or
+modifying that tile while you use it. Custom sources used in parallel viewsheds
+must support concurrent reads. Set `LineOfSightOptions::threadCount` to 1 for a
+source that requires serial access.
 
 ---
 
-## Overview
+# Terrain and coverage
 
-Terrain support in Coordinates is provided through the **Topography** concept. A topography model
-maps geographic location (latitude and longitude) to an **orthometric height**: the height of the
-terrain surface above mean sea level.
-
-DTED (Digital Terrain Elevation Data) is provided as a concrete implementation of this concept,
-allowing terrain-aware height queries and higher-level algorithms (such as terrain-aware
-line-of-sight) to be built on top.
-
-Topography is orthogonal to coordinate representation: it operates on geodetic location, not on
-any specific point type.
-
----
-
-## The Topography Concept
-
-A class qualifies as a topography model if it satisfies the requirements defined in
-`topography.h`. In particular, a topography:
-
-- Is default constructible
-- Declares an associated reference geoid
-- Provides a callable interface for retrieving orthometric height
-
-The library also provides a `NULL_TOPOGRAPHY` implementation that always returns zero elevation.
-This is useful for disabling terrain effects while preserving API compatibility.
-
----
-
-## DTED Topography
-
-The `DTED` class is a topography implementation that reads terrain elevation from DTED files
-(`.dt0`, `.dt1`, `.dt2`). It interprets DTED samples as orthometric height relative to the geoid
-associated with the selected vertical datum.
-
-DTED data is organized into tiles and accessed through an internal tile manager.
-
----
-
-## DTED Data Location
-
-DTED data is discovered via the environment variable:
-
-```bash
-DTED_ROOT_DIR
-```
-
-This variable must point to the root directory containing DTED tiles. The directory is searched
-recursively.
-
-The library does not download or manage DTED data automatically.
-
----
-
-## DTED Tiles and Tile Management
-
-DTED data is accessed through two primary internal components:
-
-- **`DTEDTile`**  
-  Represents a single DTED tile and is responsible for loading and sampling height data.
-
-- **`DTEDTileManager`**  
-  Locates, loads, and caches DTED tiles as needed. Tile management is transparent to users.
-
-Tile resolution and coverage depend entirely on the DTED dataset provided.
-
----
-
-## Querying Terrain Height
-
-Terrain queries are performed through the topography interface, not through raw DTED objects.
-Algorithms and higher-level code interact with terrain via the `Topography` abstraction.
-
-Height values returned by topography are **orthometric heights** (height above mean sea level).
-
-### Example: Querying Orthometric Terrain Height
+`Terrain` wraps one selected source. Ask for a height with latitude and longitude
+in the source's frame, or pass a geodetic position in the same horizontal datum.
+The position's altitude is ignored. Longitude +180° and −180° identify the same
+meridian. A height of zero or a negative height is a valid reading.
 
 ```cpp
-DTED topo;
+#include <coordinates.h>
+using namespace units::literals;
 
-degrees<> lat = ...;
-degrees<> lon = ...;
-
-meters<> terrainHeight = topo(lat, lon);
+const Terrain terrain{DTEDTiles{"test/resources"}};
+const auto sample = terrain.elevation(-12.98_deg, 141.98_deg);
+if (sample)
+{
+    const auto height = sample->height;   // Orthometric, 17 m in the test tile
+}
+else if (sample.error() == TerrainError::OutsideCoverage)
+{
+    // No tile here. Try another compatible source or leave the answer unknown.
+}
 ```
 
-The returned value represents ground elevation relative to the geoid.
+`TerrainResult<T>` is `std::expected<T, TerrainError>`. A missing tile
+(`OutsideCoverage`), a hole in a tile (`NoData`), and unreadable or inconsistent
+data (`ReadFailure`) have different meanings. Invalid coordinates fail before
+the source runs. A provider can also identify `Ocean`, `WrongReference` or
+`ConversionUnavailable`. No value is substituted on failure.
 
----
+## Supply another source
 
-## Interaction with Vertical Datums
+Include `<terrain.h>` for the source interface. It works with DTED disabled.
+Implement one const `sample` function. Select the horizontal datum, the vertical
+reference and whether the data describes ground, a top surface or an unspecified
+surface. This example describes a limited area with constant ellipsoidal height.
 
-Vertical datums define the relationship between ellipsoidal height and orthometric height.
-The DTED topography integrates with the vertical datum system through `verticalDatum.h`.
+```cpp
+struct FlatSite
+{
+    using Reading = Elevation<horizontalDatums::WGS84_G1674,
+                              ellipsoids::WGS84, TerrainSurface::Ground>;
+    units::meters<> height;
 
-Conversion helpers are provided to convert between:
+    TerrainResult<Reading> sample(angles::Latitude lat, angles::Longitude lon) const
+    {
+        if (lat.raw() < 40 || lat.raw() > 41 || lon.raw() < -76 || lon.raw() > -75)
+            return std::unexpected(TerrainError::OutsideCoverage);
+        return Reading{height};
+    }
+};
 
-- Ellipsoidal height (relative to the reference ellipsoid)
-- Orthometric height (relative to mean sea level)
+const Terrain site{FlatSite{125_m}};
+const auto reading = site.elevation(40.5_deg, -75.5_deg);
+```
 
-These conversions are explicit and depend on the selected datum and geoid model.
+The source owns its interpolation, validity mask and storage policy. For an
+orthometric dataset use its geoid as the vertical reference. Naming a geoid
+does not load a correction grid or change the reference of the input heights.
 
----
+## Visibility
 
-## Disabling Terrain Effects
+With line of sight enabled, supply an orthometric terrain source. The observer
+and target altitudes must use the same mean sea level reference as the source,
+including when you use plain `LLA`. Convert ellipsoidal heights before calling.
 
-When terrain is not required, users may:
+```cpp
+const LLA observer(-12.98_deg, 141.98_deg, 100_m);
+const LineOfSight los(observer, terrain);
+const auto result = los.tryTerrainIntersection(90_deg, -10_deg, 500_m);
+if (!result)
+{
+    // result.error() explains why the search could not finish.
+}
+else if (*result)
+{
+    const auto range = (**result).range;
+}
+// Otherwise the search finished with no hit in the sampled interval.
+```
 
-- Disable DTED support at build time, or
-- Use `NULL_TOPOGRAPHY`, which returns zero elevation everywhere
+`tryLineOfSightTerrain(target)` also returns a checked result. Test that it
+contains a decision before reading `*result` for visible or blocked. If the
+target exceeds `maxRange`, an earlier obstruction can establish blockage.
+An unobstructed prefix alone returns `RangeLimit`. A vertical sightline has
+no intervening surface track. An ellipsoid obstruction may end a search early.
 
-This allows the same algorithms to be reused without conditional logic.
+The throwing calls `observerAGL`, `terrainIntersection` and `lineOfSightTerrain`
+report terrain errors with `TerrainException`. Existing static models can
+continue to throw their own exceptions. A viewshed leaves unresolved pixels
+gray when the base hillshade is available. The search checks samples along a
+path. It can miss narrow gaps or obstructions between them.
 
----
+## DTED (Digital Terrain Elevation Data)
 
-## Usage in Higher-Level Algorithms
+`DTEDTiles` indexes a directory recursively for `.dt0`, `.dt1` and `.dt2` files.
+Use a compatible WGS84_G1674 / EGM96 dataset. The adapter leaves the surface
+classification unspecified. Coordinates does not download the data.
+The reader uses shared posts at exact tile edges. A void post invalidates an
+interpolation only if the post contributes to the result.
 
-Terrain support is intended to be consumed by higher-level algorithms such as:
-
-- Terrain-aware line-of-sight
-- Clearance and masking computations
-- Altitude-relative filtering
-
-These algorithms accept a topography model explicitly and do not assume global terrain state.
-
----
-
-## Design Guarantees
-
-- DTED access is encapsulated behind the `Topography` abstraction
-- Terrain queries are read-only and do not mutate point objects
-- Tile loading and caching are managed internally
-- No implicit terrain usage occurs unless explicitly enabled
-
----
-
-## Summary
-
-DTED support in Coordinates provides a structured, explicit mechanism for incorporating terrain
-elevation into spatial computations. By separating terrain from coordinate representation and
-making all terrain access explicit, the library ensures correctness, flexibility, and
-predictability across both terrain-aware and terrain-free applications.
-
+The static `DTED::orthometricHeight` and the DTED-backed AGL datum use the
+shared manager, which looks in `DTED_ROOT_DIR` or the current directory on
+first use. They throw `TerrainException` for a missing sample. To query a
+manager directly, use `DTEDTileManager::sample`. The legacy scalar
+`DTEDTileManager::elevation` retains its documented zero outside coverage.
+`NULL_TOPOGRAPHY` remains an explicit flat zero model.
 
 ## License
 

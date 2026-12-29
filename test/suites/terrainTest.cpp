@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT
+#include "terrain.h"
+#include "coordinates.h"
+
+#include <gtest/gtest.h>
+#include <limits>
+
+namespace
+{
+	using namespace units::literals;
+	using units::angle::degrees;
+	using units::length::meters;
+
+	using Frame = horizontalDatums::WGS84_G1674;
+	using Ground = Elevation<Frame, geoids::EGM96, TerrainSurface::Ground>;
+	using Roof = Elevation<Frame, ellipsoids::WGS84, TerrainSurface::TopSurface>;
+
+	// A finite analytic surface with a missing strip. No tile, file, cache or process state.
+	struct Plane
+	{
+		meters<> level;
+		double west = 1;
+		double east = 1;
+
+		constexpr TerrainResult<Ground> sample(angles::Latitude lat, angles::Longitude lon) const
+		{
+			if (lat.raw() < -1 || lat.raw() > 1)
+				return std::unexpected(TerrainError::OutsideCoverage);
+			if (lon.raw() >= west && lon.raw() < east)
+				return std::unexpected(TerrainError::NoData);
+			return Ground{level};
+		}
+	};
+
+	struct Canopy
+	{
+		constexpr TerrainResult<Roof> sample(angles::Latitude, angles::Longitude lon) const
+		{ return Roof{lon.raw() == -180 ? 10_m : 20_m}; }
+	};
+
+	struct Untagged
+	{
+		meters<> sample(angles::Latitude, angles::Longitude) const;
+	};
+
+	template<class P>
+	concept acceptsPoint = requires(const Terrain<Plane>& field, const P& p) { field.elevation(p); };
+
+	template<class T>
+	concept swapped = requires(const T& field, angles::Latitude lat, angles::Longitude lon) { field.elevation(lon, lat); };
+
+	static_assert(is_terrain_source<Plane> && is_terrain_source<Canopy> && !is_terrain_source<Untagged>);
+	static_assert(!std::constructible_from<Ground, heights::Ellipsoidal>);
+	static_assert(!std::default_initializable<TerrainResult<Ground>>);
+	static_assert(!std::convertible_to<Roof, Ground> && !swapped<Terrain<Plane>>);
+	static_assert(acceptsPoint<LLA> && !acceptsPoint<PositionGeodetic<datums::NAD83>>);
+	static_assert(Terrain{Plane{0_m}}.elevation(0_deg, 0_deg)->height.raw() == 0);
+	static_assert(Terrain{Canopy{}}.elevation(0_deg, 180_deg)->height.raw() == 10);
+
+	template<class T>
+	void expectError(const TerrainResult<T>& result, TerrainError error)
+	{
+		ASSERT_FALSE(result.has_value());
+		EXPECT_EQ(result.error(), error);
+	}
+
+	TEST(Terrain, ValidatesInputAndPreservesTheReasonForMissingData)
+	{
+		const Terrain field{Plane{-5_m, 0, 1}};
+		const auto below = field.elevation(LLA(0_deg, -1_deg, 123_m));
+		ASSERT_TRUE(below.has_value());
+		EXPECT_EQ(-5, below->height.raw());
+		expectError(field.elevation(0_deg, 0_deg), TerrainError::NoData);
+		expectError(field.elevation(2_deg, 0_deg), TerrainError::OutsideCoverage);
+		expectError(field.elevation(91_deg, 0_deg), TerrainError::InvalidLocation);
+		expectError(field.elevation(0_deg, -181_deg), TerrainError::InvalidLocation);
+		expectError(field.elevation(0_deg, degrees<>(std::numeric_limits<double>::quiet_NaN())), TerrainError::InvalidLocation);
+		const Terrain invalid{Plane{meters<>(std::numeric_limits<double>::infinity())}};
+		expectError(invalid.elevation(0_deg, 0_deg), TerrainError::ReadFailure);
+	}
+
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+	TEST(Terrain, DtedIsASelectedSourceAndMissingGroundCannotDefineAGL)
+	{
+		const Terrain field{DTEDTiles{"resources"}};
+		const auto site = field.elevation(LLA(-12.98_deg, 141.98_deg, 100_m));
+		ASSERT_TRUE(site.has_value());
+		EXPECT_NEAR(17.0, site->height.raw(), 1e-8);
+		const auto zero = field.elevation(-13_deg, 141_deg);
+		ASSERT_TRUE(zero.has_value());
+		EXPECT_EQ(0, zero->height.raw());
+		expectError(field.elevation(-60_deg, 0_deg), TerrainError::OutsideCoverage);
+		EXPECT_THROW((void)DTED::orthometricHeight(-60_deg, 0_deg), TerrainException);
+	}
+#endif
+
+#if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+	using Engine = LineOfSight<datums::WGS84_G1674, Terrain<Plane>>;
+	static_assert(!std::constructible_from<Engine, LLA>);
+	static_assert(!std::constructible_from<LineOfSight<datums::WGS84_G1674, Terrain<Canopy>>, LLA, Terrain<Canopy>>);
+	static_assert(!std::constructible_from<LineOfSight<datums::NAD83, Terrain<Plane>>, PositionGeodetic<datums::NAD83>, Terrain<Plane>>);
+
+	LineOfSightOptions flatOptions()
+	{
+		LineOfSightOptions options;
+		options.useEarthCurvature = false;
+		options.initialBracketStep = 30_m;
+		options.maxRange = 100_m;
+		return options;
+	}
+
+	TEST(Terrain, CoverageIsRequiredDuringSearchAndRefinement)
+	{
+		const LLA site(0_deg, 0_deg, 20_m);
+		const LLA target(0_deg, 0.0006_deg, 20_m);
+		const LineOfSight gap(site, Terrain{Plane{0_m, 0.0002, 0.0004}}, flatOptions());
+		expectError(gap.tryTerrainIntersection(90_deg, 0_deg), TerrainError::NoData);
+		expectError(gap.tryLineOfSightTerrain(target), TerrainError::NoData);
+		EXPECT_THROW((void)gap.lineOfSightTerrain(target), TerrainException);
+		EXPECT_THROW((void)gap.terrainIntersection(90_deg, 0_deg), TerrainException);
+
+		// 30 m is blocked. Refinement at 15 m requires an unavailable sample.
+		const LineOfSight refine(site, Terrain{Plane{0_m, 0.0001, 0.0002}}, flatOptions());
+		expectError(refine.tryTerrainIntersection(90_deg, -45_deg), TerrainError::NoData);
+		const LineOfSight outside(LLA(2_deg, 0_deg, 20_m), Terrain{Plane{0_m}}, flatOptions());
+		EXPECT_THROW((void)outside.observerAGL(), TerrainException);
+		expectError(outside.tryTerrainIntersection(90_deg, 0_deg), TerrainError::OutsideCoverage);
+		const LineOfSight missingOrigin(site, Terrain{Plane{0_m, -0.0001, 0.0001}}, flatOptions());
+		expectError(missingOrigin.tryLineOfSightTerrain(target), TerrainError::NoData);
+		EXPECT_TRUE(missingOrigin.lineOfSightTerrain(LLA(0_deg, 0_deg, 50_m)));
+		expectError(missingOrigin.tryTerrainIntersection(90_deg, 0_deg), TerrainError::NoData);
+	}
+
+	TEST(Terrain, CompleteMissAndConfirmedBlockageRemainDecisive)
+	{
+		const LLA site(0_deg, 0_deg, 20_m);
+		const LineOfSight los(site, Terrain{Plane{-5_m}}, flatOptions());
+		EXPECT_EQ(25_m, los.observerAGL());
+		const auto miss = los.tryTerrainIntersection(90_deg, 0_deg);
+		ASSERT_TRUE(miss.has_value());
+		EXPECT_FALSE(miss->has_value());
+		EXPECT_TRUE(los.lineOfSightTerrain(LLA(0_deg, 0.0006_deg, 20_m)));
+		const auto hit = los.tryTerrainIntersection(90_deg, -45_deg);
+		ASSERT_TRUE(hit && hit->has_value());
+		EXPECT_NEAR(25.0, (**hit).range.value(), 0.001);
+		expectError(los.tryLineOfSightTerrain(LLA(0_deg, 0.002_deg, 20_m)), TerrainError::RangeLimit);
+		EXPECT_FALSE(los.lineOfSightTerrain(LLA(0_deg, 0.002_deg, -100_m)));
+		const auto fromOtherSite = los.tryTerrainIntersection(ray(LLA(0_deg, 0_deg, 40_m), 90_deg, -45_deg));
+		ASSERT_TRUE(fromOtherSite && fromOtherSite->has_value());
+		EXPECT_NEAR(45.0, (**fromOtherSite).range.value(), 0.001);
+	}
+
+	struct ThrowingModel
+	{
+		static meters<> orthometricHeight(degrees<>, degrees<>) { throw std::out_of_range("No elevation"); }
+	};
+
+	struct NonfiniteModel
+	{
+		static meters<> orthometricHeight(degrees<>, degrees<>) { return meters<>(std::numeric_limits<double>::quiet_NaN()); }
+	};
+
+	TEST(Terrain, LegacyFailuresNeverBecomeClearPaths)
+	{
+		const LLA site(0_deg, 0_deg, 20_m);
+		const LineOfSight<datums::WGS84_G1674, ThrowingModel> broken(site, flatOptions());
+		EXPECT_THROW((void)broken.terrainIntersection(90_deg, 0_deg), std::out_of_range);
+		const LineOfSight<datums::WGS84_G1674, NonfiniteModel> invalid(site, flatOptions());
+		expectError(invalid.tryTerrainIntersection(90_deg, 0_deg), TerrainError::ReadFailure);
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+		const LineOfSight<datums::WGS84_G1674> dted(site, flatOptions());
+		expectError(dted.tryTerrainIntersection(90_deg, 0_deg), TerrainError::OutsideCoverage);
+#endif
+	}
+#endif
+}

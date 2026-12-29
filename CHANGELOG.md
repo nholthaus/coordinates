@@ -12,6 +12,11 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- `Terrain` accepts a caller-selected elevation source with a typed horizontal
+  and vertical reference. `DTEDTiles` reads an explicit directory. Checked
+  elevation, visibility and ray queries distinguish missing coverage from a
+  real zero, a blocked path or a completed search with no hit.
+
 - **Geographic grid interpolation** (`<shiftGrid.h>`). `QuadraticGrid` evaluates a regular
   grid with nine samples from caller-owned storage. It supports constant evaluation,
   preserves physical units and rejects extrapolation.
@@ -126,6 +131,12 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
   that verifies `find_package(coordinates)` resolves against the installed package.
 
 ### Fixed
+
+- Missing DTED tiles and contributing void posts no longer supply ground
+  heights to AGL or clear a visibility search. These convenience calls now
+  throw `TerrainException` on unavailable terrain. Direct legacy manager
+  elevation retains zero outside coverage. Flat-mode rays can reach terrain
+  below sea level.
 
 - Checking whether a DTED tile is loaded no longer inserts or evicts a tile,
   promotes it in the cache, or throws for missing coverage. The loaded count

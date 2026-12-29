@@ -33,25 +33,27 @@
 // right of the nose). Because the pod is a child, it rolls rigidly WITH the aircraft: as the aircraft banks
 // through its turns, the pod's fixed body-axis look sweeps across the ground (its ground azimuth relative to
 // the nose is only constant wings-level; a hard bank swings it). Each step the pod's own ray -- `pod.ray()`,
-// resolved to world through the parent chain -- is marched to the DTED terrain (`terrainIntersection`), and the
-// geodetic hit recorded; the flight path and hit track are drawn on the tile's hillshade with a `HillshadeCanvas`.
+// resolved to world through the parent chain -- is marched against the selected DTED directory. The flight
+// path and footprint are drawn on the tile's hillshade. Missing terrain leaves a gap in the footprint.
 //
 // Every geometric and rendering step is a library call: the Entity tree carries the aircraft pose and the pod's
-// rigid mount, `pod.ray()` composes body->wing->world with no hand-rolled rotations, `terrainIntersection` is
+// rigid mount, `pod.ray()` composes body->wing->world with no hand-rolled rotations, `tryTerrainIntersection` is
 // the geodesic terrain march, and `HillshadeCanvas` is the colorized hillshade + projection + drawing.
 //
 //--------------------------------------------------------------------------------------------------
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <ranges>
 #include <string>
 
 #include "coordinates.h"
 #include "dtedTile.h"
-#include "lineOfSight.h"    // terrainIntersection (coordinates.h includes it only when LOS is enabled)
+#include "lineOfSight.h"    // coordinates.h includes it only when LOS is enabled
 #include "f35Planform.h"
 
 using namespace coordinates;
@@ -217,11 +219,22 @@ int main(int argc, char** argv)
 	const seconds<>         dt{0.5};
 	const int               steps = 260;
 
+	// The ray supplies its own origin at each step. All rays share the same terrain directory.
+	const Terrain     terrain{DTEDTiles{std::filesystem::absolute(tilePath).parent_path()}};
+	const LineOfSight los(startLla, terrain, LineOfSightOptions{});
+	const auto cast = [&](const auto& beam)
+	{
+		auto result = los.tryTerrainIntersection(beam);
+		if (!result && result.error() != TerrainError::OutsideCoverage && result.error() != TerrainError::NoData && result.error() != TerrainError::Ocean)
+			throw TerrainException(result.error());
+		return result;
+	};
+
 	std::cout << std::format("=== Sensor -> terrain flythrough (colour{}) ===\n", frameDir.empty() ? "" : ", video frames");
 
 	Image path  = canvas.blank();    // persistent flight path + hit trail
 	Lla   acLla = startLla;
-	int   hits = 0, misses = 0, frameNo = 0;
+	int   hits = 0, misses = 0, unknown = 0, missingEdges = 0, frameNo = 0;
 	Pixel prevNad{-1, -1};
 
 	// The maneuver spans two full turns of the phase across the track; the angular frequency drives the roll cue.
@@ -243,34 +256,49 @@ int main(int argc, char** argv)
 		// world through the parent chain -- no hand-rolled body->wing->ECEF composition.
 		Entity<Wgs>  aircraft(PositionECEF<Wgs>(acLla), Pose(PositionECEF<Wgs>(acLla).point(), nedToEcefAttitude(acLla, att.yaw, att.pitch, att.roll)));
 		Entity<Wgs>& pod = aircraft.attach(podMount);
-		const auto   hit = terrainIntersection(pod.ray());
+		const auto   result = cast(pod.ray());
 
 		const Pixel nad = canvas.project(acLla);
 		if (prevNad.row >= 0)
 			path.line(prevNad, nad, Color{0, 220, 255});    // persistent flight path, cyan
 		prevNad = nad;
 
-		hit.has_value() ? ++hits : ++misses;
+		if (!result)
+			++unknown;
+		else if (*result)
+			++hits;
+		else
+			++misses;
 
 		// The pod's mount aims +x along the boresight, so a cone of half-angle `coneHalfAngle` about +x is the set
 		// of body directions (cos a, sin a cos t, sin a sin t) for clock angle t. March each to the terrain through
 		// the pod's world pose and project the hit: the ring is the FOV footprint on the ground.
 		const degrees<>       coneHalfAngle{4.0};
 		const dimensionless<> sinA = sin(coneHalfAngle), cosA = cos(coneHalfAngle);
-		std::vector<Pixel>    footprint;
-		for (const int k : std::views::iota(0, 48))
+		std::array<std::optional<Pixel>, 48> footprint;
+		for (std::size_t k = 0; k < footprint.size(); ++k)
 		{
-			const radians<>      clock   = radians<>(2.0 * std::numbers::pi * k / 48);
+			const radians<>      clock   = radians<>(2.0 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(footprint.size()));
 			const CartesianTuple edge    = {m * cosA, m * sinA * cos(clock), m * sinA * sin(clock)};
-			const auto           edgeHit = terrainIntersection(Ray<Entity<Wgs>::frame_type>::fromPose(pod.pose(), edge));
-			if (edgeHit.has_value())
-				footprint.push_back(canvas.project(edgeHit->hit));
+			const auto           edgeHit = cast(Ray<Entity<Wgs>::frame_type>::fromPose(pod.pose(), edge));
+			if (!edgeHit)
+				++missingEdges;
+			else if (*edgeHit)
+				footprint[k] = canvas.project((*edgeHit)->hit);
 		}
 
-		// Stamp the footprint ring onto the PERSISTENT layer each step: the overlapping rings accumulate into a
-		// swept-coverage band tracing where the sensor has looked over the whole track (dim orange).
-		for (const std::size_t k : std::views::iota(std::size_t{0}, footprint.size()))
-			path.line(footprint[k], footprint[(k + 1) % footprint.size()], Color{150, 90, 30});
+		// Join only consecutive hits. Dropping missing entries would draw across gaps in coverage.
+		const auto drawFootprint = [&](Image& image, Color color)
+		{
+			for (std::size_t k = 0; k < footprint.size(); ++k)
+			{
+				const auto& a = footprint[k];
+				const auto& b = footprint[(k + 1) % footprint.size()];
+				if (a && b)
+					image.line(*a, *b, color);
+			}
+		};
+		drawFootprint(path, Color{150, 90, 30});
 
 		// Per-frame overlay: the aircraft glyph, the two cone-bound rays, and the current bright footprint.
 		if (!frameDir.empty())
@@ -278,16 +306,12 @@ int main(int argc, char** argv)
 			Image       frame    = path;
 			const Pixel podPixel = drawAircraftGlyph(frame, nad, att.yaw, att.roll, podMount.offset);
 
-			for (const std::size_t k : std::views::iota(std::size_t{0}, footprint.size()))    // current footprint, bright orange
-				frame.line(footprint[k], footprint[(k + 1) % footprint.size()], Color{255, 150, 40});
+			drawFootprint(frame, Color{255, 150, 40});
 
-			// The two roll-plane bound rays (clock +/-90 deg), pod -> footprint edge, yellow.
-			for (const double side : {1.0, -1.0})
-			{
-				const auto boundHit = terrainIntersection(Ray<Entity<Wgs>::frame_type>::fromPose(pod.pose(), CartesianTuple(m * cosA, 0.0_m, m * sinA * side)));
-				if (boundHit.has_value())
-					frame.line(podPixel, canvas.project(boundHit->hit), Color{255, 240, 0});
-			}
+			// Reuse the footprint's two roll-plane rays (clock +/-90 deg).
+			for (const auto k : {footprint.size() / 4, 3 * footprint.size() / 4})
+				if (footprint[k])
+					frame.line(podPixel, *footprint[k], Color{255, 240, 0});
 
 			canvas.writePpm(frame, (frameDir / std::format("frame_{:04}.ppm", frameNo++)).string());
 		}
@@ -298,7 +322,7 @@ int main(int argc, char** argv)
 	path.disc(canvas.project(startLla), 1, Color{0, 0, 0});
 	canvas.writePpm(path, outPath);
 
-	std::cout << std::format("Terrain hits: {}  misses: {}\n", hits, misses);
+	std::cout << std::format("Boresight hits: {}  misses: {}  incomplete coverage: {}  footprint rays without coverage: {}\n", hits, misses, unknown, missingEdges);
 	std::cout << "Colours: cyan = flight path, yellow = cone-bound rays, orange = swept sensor coverage, white = aircraft.\n";
 	std::cout << std::format("Still: {}{}\n", outPath, frameDir.empty() ? "" : "   (frames in the given dir)");
 	return 0;

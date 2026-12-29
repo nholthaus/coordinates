@@ -79,6 +79,8 @@ set(PUBLIC_HEADERS
         fieldOfView.h
         tileException.h
         tileMetadata.h
+        terrain.h
+        terrainResult.h
         topography.h
         vector.h
         vectorECEF.h

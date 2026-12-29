@@ -71,6 +71,10 @@
 #include <motionPrediction.h>
 #include <reconciliation.h>
 #include <shiftGrid.h>
+#include <terrain.h>
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+#include <dted.h>
+#endif
 
 #include <bodyFrame.h>
 #include <pose.h>
