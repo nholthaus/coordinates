@@ -108,11 +108,21 @@ inline namespace coordinates
 					throw std::invalid_argument("Invalid latitude or longitude");
 			}
 		}
+
+		template<local_axes Earth>
+		void validateSurveySite(const Earth& site)
+		{
+			if (!finitePosition(site))
+				throw std::overflow_error("Nonfinite survey coordinates");
+			if (site.x().raw() == 0 && site.y().raw() == 0 && site.z().raw() == 0)
+				throw std::invalid_argument("No survey position at the Earth's centre");
+		}
 	}    // namespace motion_detail
 
 	/// Predict motion at one site. The explicit starting epoch labels the supplied components.
 	/// Model::datum_type specifies the model realization. The model receives the corresponding
 	/// dated ECEF point and the target epoch, and returns an estimate with an ECEF velocity.
+	/// An ECEF position at the Earth's centre has no local axes and is rejected before sampling.
 	/// The velocity is sampled once at the start. Errors from the model propagate to the caller.
 	/// Decimal-year differences denote Julian years. Civil dates use elapsed 24-hour days and
 	/// label frame transforms with the fractional calendar year at each midnight.
@@ -130,8 +140,9 @@ inline namespace coordinates
 		position.setFrameData(data);
 
 		const Earth start(position);
-		const Site  site(start);
-		auto        estimate    = model(site, interval.to);
+		motion_detail::validateSurveySite(start);
+		const Site site(start);
+		auto       estimate     = model(site, interval.to);
 		const auto [vx, vy, vz] = estimate.velocity.vector();
 		if (!std::isfinite(vx.raw()) || !std::isfinite(vy.raw()) || !std::isfinite(vz.raw()))
 			throw std::invalid_argument("Nonfinite station velocity");

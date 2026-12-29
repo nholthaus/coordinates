@@ -52,15 +52,6 @@ inline namespace coordinates
 
 		template<class A, class B>
 		concept comparable_stations = traits::is_convertible_frame<typename A::reference_frame, typename B::reference_frame>;
-
-		template<local_axes Earth>
-		void validateSurveySite(const Earth& site)
-		{
-			if (!finitePosition(site))
-				throw std::overflow_error("Nonfinite survey coordinates");
-			if (site.x().raw() == 0 && site.y().raw() == 0 && site.z().raw() == 0)
-				throw std::invalid_argument("No survey position at the Earth's centre");
-		}
 	}    // namespace motion_detail
 
 	/// A position at a confirmed coordinate epoch. A receiver may report a point at the

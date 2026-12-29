@@ -227,6 +227,17 @@ inline namespace coordinates
 		EXPECT_THROW((void) predictMotion(invalidLatitude, 2020_yr, 2021_yr, Model{}), std::invalid_argument);
 		EXPECT_THROW((void) predictMotion(origin, 2020_yr, 2021_yr, invalidRate), std::invalid_argument);
 		EXPECT_THROW((void) predictMotion(origin, 2020_yr, 2021_yr, OutsideCoverage{}), std::out_of_range);
+
+		// Reject a missing ECEF fix before consulting a model, even for a zero interval.
+		EXPECT_THROW((void) predictMotion(Position{}, 2020_yr, 2021_yr, OutsideCoverage{}), std::invalid_argument);
+		EXPECT_THROW((void) predictMotion(Position{}, 2020_yr, 2020_yr, OutsideCoverage{}), std::invalid_argument);
+
+		// Zero latitude, longitude and height describe a real site on the equator.
+		const PositionGeodetic<datums::ITRS2014> equator(0_deg, 0_deg, 0_m);
+		const auto                               result = predictMotion(equator, 2020_yr, 2021_yr, Model{});
+		EXPECT_UNITS_EQ(origin.x(), result.estimate.site.x());
+		EXPECT_UNITS_EQ(origin.y(), result.estimate.site.y());
+		EXPECT_UNITS_EQ(origin.z(), result.estimate.site.z());
 	}
 }    // namespace coordinates
 

@@ -124,6 +124,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Fixed
 
+- Reject a missing station at the Earth's centre before querying a motion model,
+  including predictions over a zero-length interval.
+
 - Kept the two angles independent when converting a spherical point stored in other
   units. Optimized MSVC builds could use the longitude for both angles in an ECEF conversion.
 
