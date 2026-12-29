@@ -124,6 +124,10 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Fixed
 
+- Search terrain through the last interval, including ranges shorter than the first
+  step. Aim, refine and report heights with the same curvature setting. Terrain
+  intersections still depend on sampling and can miss features between samples.
+
 - Reject a missing station at the Earth's centre before querying a motion model,
   including predictions over a zero-length interval.
 

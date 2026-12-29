@@ -188,6 +188,129 @@ inline namespace coordinates
 
 	}    // namespace test
 
+	// The exact horizontal range on this plane at -45 degrees is the observer's height above it.
+	struct LevelTerrain
+	{
+		static meters<> orthometricHeight(degrees<>, degrees<>)
+		{
+			return 100_m;
+		}
+	};
+
+	TEST(LineOfSightTerrain, searchesTheLastIntervalEvenBeforeTheFirstStep)
+	{
+		using Datum = datums::WGS84_G1674;
+		using LOS   = LineOfSight<Datum, LevelTerrain>;
+
+		LineOfSightOptions opt;
+		opt.useEarthCurvature = false;
+		for (const auto cap : {30_m, 150_m, 200_m})
+		{
+			SCOPED_TRACE(cap.value());
+			opt.maxRange        = cap;
+			const auto crossing = cap - 10_m;
+			const LOS  los(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m + crossing), opt);
+			const auto hit = los.terrainIntersection(90_deg, -45_deg);
+			EXPECT_FALSE(los.terrainIntersection(90_deg, -45_deg, crossing - 1_m));
+			EXPECT_TRUE(hit);
+			if (hit)
+				EXPECT_NEAR(hit->range.value(), crossing.value(), 1e-4);
+
+			// A caller can shorten the configured range but cannot extend it.
+			const LOS pastEnd(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m + cap + 1_m), opt);
+			EXPECT_FALSE(pastEnd.terrainIntersection(90_deg, -45_deg, cap + 10_m));
+		}
+	}
+
+	TEST(LineOfSightTerrain, stopsSamplingAtCallerOrTargetRange)
+	{
+		struct NearTerrain
+		{
+			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
+			{
+				// At the equator 0.0003 degrees is about 33 m. The first default step is 100 m.
+				EXPECT_LT(longitude.value(), 0.0003);
+				return 100_m;
+			}
+		};
+		using Datum = datums::WGS84_G1674;
+		const LineOfSight<Datum, NearTerrain> los(PositionGeodetic<Datum>(0_deg, 0_deg, 120_m));
+		const auto                            hit = los.terrainIntersection(90_deg, -45_deg, 30_m);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->range.value(), 20.0, 1e-3);
+		EXPECT_TRUE(los.lineOfSightTerrain(PositionGeodetic<Datum>(0_deg, 0.00025_deg, 100_m)));
+	}
+
+	TEST(LineOfSightTerrain, retainsTheEndpointAndPropagatesRefinementFailures)
+	{
+		struct PartialTerrain
+		{
+			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
+			{
+				if (longitude < 0.0002_deg)    // The 30 m endpoint is covered, the 15 m midpoint is not.
+					throw std::out_of_range("Missing terrain");
+				return 100_m;
+			}
+		};
+		using Datum = datums::WGS84_G1674;
+		LineOfSightOptions opt;
+		opt.useEarthCurvature = false;
+		opt.refineIterations  = 0;
+		LineOfSight<Datum, PartialTerrain> los(PositionGeodetic<Datum>(0_deg, 0_deg, 120_m), opt);
+		EXPECT_FALSE(los.terrainIntersection(90_deg, -45_deg, 0_m));
+		const auto hit = los.terrainIntersection(90_deg, -45_deg, 30_m);
+		ASSERT_TRUE(hit);
+		EXPECT_UNITS_EQ(30_m, hit->range);
+		EXPECT_UNITS_NEAR(90_m, hit->rayHeight, 1e-8_m);
+		EXPECT_UNITS_EQ(100_m, hit->ground);
+
+		opt.refineIterations = 1;
+		los.setOptions(opt);
+		EXPECT_THROW((void) los.terrainIntersection(90_deg, -45_deg, 30_m), std::out_of_range);
+	}
+
+	TEST(LineOfSightTerrain, stopsAtGroundTargetsAlongBothEllipsoidAxes)
+	{
+		using Datum = datums::WGS84_G1674;
+		using Point = PositionGeodetic<Datum>;
+		const Point observer(0_deg, 0_deg, 120_m);
+		for (const bool curved : {true, false})
+		{
+			LineOfSightOptions opt;
+			opt.useEarthCurvature = curved;
+			const LineOfSight<Datum, LevelTerrain> los(observer, opt);
+			EXPECT_TRUE(los.lineOfSightTerrain(Point(0.05_deg, 0_deg, 100_m)));
+			EXPECT_TRUE(los.lineOfSightTerrain(Point(0_deg, 0.05_deg, 100_m)));
+			EXPECT_FALSE(los.lineOfSightTerrain(Point(0.05_deg, 0_deg, 99_m)));
+		}
+	}
+
+	TEST(LineOfSightTerrain, usesTheSameCurvatureDuringSearchAndRefinement)
+	{
+		using Datum = datums::WGS84_G1674;
+		const PositionGeodetic<Datum> observer(0_deg, 0_deg, 200_m);
+		const degrees<>               elevation = radians<>(std::atan(-0.006));
+		LineOfSightOptions            opt;
+		opt.maxRange = 30000_m;
+
+		// First root of 100 - 0.006 s + s^2 / (2 a) = 0 on the equator.
+		constexpr double                       a        = 6378137.0;
+		const double                           expected = 200.0 / (0.006 + std::sqrt(0.006 * 0.006 - 200.0 / a));
+		const LineOfSight<Datum, LevelTerrain> curved(observer, opt);
+		const auto                             hit = curved.terrainIntersection(90_deg, elevation);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->range.value(), expected, 1e-3);
+		EXPECT_NEAR(hit->rayHeight.value(), 100.0, 1e-5);
+		EXPECT_NEAR(hit->hit.altitude().value(), 100.0, 1e-5);
+		EXPECT_FALSE(curved.terrainIntersection(90_deg, elevation, meters<>(expected - 1.0)));
+
+		opt.useEarthCurvature = false;
+		const LineOfSight<Datum, LevelTerrain> flat(observer, opt);
+		const auto                             flatHit = flat.terrainIntersection(90_deg, elevation);
+		ASSERT_TRUE(flatHit);
+		EXPECT_NEAR(flatHit->range.value(), 100.0 / 0.006, 1e-3);
+	}
+
 	TEST(LineOfSightTerrain, terrainLOS_and_viewshedOverlayPPM)
 	{
 		using Datum = datums::WGS84_G1674;

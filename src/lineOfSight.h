@@ -89,7 +89,7 @@ inline namespace coordinates
 		struct TerrainHit
 		{
 			PositionGeodetic<Datum> hit;          ///< Hit point in geodetic (height interpreted as MSL)
-			meters<T>               range;        ///< Along-ray range to the hit point (horizontal surface distance)
+			meters<T>               range;        ///< Surface distance to the hit point (not slant range)
 			meters<T>               rayHeight;    ///< Ray height (MSL) at intersection
 			meters<T>               ground;       ///< Terrain height (MSL) at intersection
 		};
@@ -186,9 +186,8 @@ inline namespace coordinates
 		/**
 		 * @brief Terrain-aware line-of-sight from observer to target.
 		 *
-		 * This does NOT do range-bin stepping. Instead it casts the observer->target line
-		 * as an infinite ray and checks whether the ray intersects terrain before reaching
-		 * the target.
+		 * Samples the ray up to the target or the configured range, whichever comes first.
+		 * A narrow obstruction between samples can be missed.
 		 *
 		 * Target altitude is interpreted as MSL.
 		 *
@@ -211,15 +210,17 @@ inline namespace coordinates
 					return false;
 			}
 
-			const auto r = rangeTo_(tgt);
+			const auto path = coordinates::geodesicInverse(m_observerGeodetic, tgt);
+			const auto r    = path.distance().template to<meters<T>>();
 			if (r <= meters<T>{0})
 				return true;
 
-			const auto targetAER = PositionAER<Datum>(tgt, m_observerGeodetic);
-			const auto azi       = targetAER.azimuth().template to<degrees<T>>();
-			const auto el        = targetAER.elevation().template to<degrees<T>>();
-
-			auto hit = terrainIntersection(azi, el);
+			// Aim through the target using the very same height model as the terrain samples.
+			// A chord elevation from ECEF would include curvature even in flat mode.
+			const auto azi   = path.initialBearing().template to<degrees<T>>();
+			const auto dh    = tgt.altitude().template to<meters<T>>() - observerMSL_();
+			const T    slope = (dh - curvatureRise_(r)).value() / r.value();
+			const auto hit   = terrainAlongPath_(azi, slope, r);
 			if (!hit.has_value())
 				return true;
 
@@ -236,17 +237,6 @@ inline namespace coordinates
 		/**
 		 * @brief Intersect an infinite ray with the terrain, returning the first hit.
 		 *
-		 * The direction vector is ENU (east,north,up) in meters; only its direction matters.
-		 * The returned range is the along-surface distance used in geodesicDirect.
-		 *
-		 * @param[in] enuDirectionMeters Direction in ENU meters (east,north,up)
-		 * @param[in] maxRange           Max range to search along the ray
-		 * @return Hit record if found; std::nullopt otherwise.
-		 */
-
-		/**
-		 * @brief Intersect an infinite ray with the terrain, returning the first hit.
-		 *
 		 * The ray is specified by local azimuth/elevation at the observer.
 		 * Azimuth convention: atan2(E, N) with 0=North, 90=East.
 		 * Elevation is above the local horizon (0=level, +90=straight up).
@@ -258,26 +248,22 @@ inline namespace coordinates
 		 * @return Hit record if found; std::nullopt otherwise.
 		 */
 		[[nodiscard]] std::optional<TerrainHit> terrainIntersection(const degrees<T> azimuth, const degrees<T> elevation) const
-		{ return terrainIntersectionAngles_(azimuth, elevation); }
+		{ return terrainIntersection(azimuth, elevation, m_opt.maxRange); }
 
 		/**
 		 * @brief Intersect an infinite ray with the terrain up to a caller-specified maximum range.
 		 *
-		 * This overload is used internally for observer->target tests (maxRange = target range).
+		 * Sampling stops at the first applicable limit, including an ellipsoid intersection.
 		 *
 		 * @param[in] azimuth   Azimuth (0=North, 90=East)
 		 * @param[in] elevation Elevation above local horizon
-		 * @param[in] maxRange  Maximum along-surface range to search
+		 * @param[in] maxRange  Inclusive surface distance limit, also bounded by the configured maximum
 		 * @return Hit record if found; std::nullopt otherwise.
 		 */
 		[[nodiscard]] std::optional<TerrainHit> terrainIntersection(const degrees<T> azimuth, const degrees<T> elevation, const meters<T> maxRange) const
 		{
-			auto hit = terrainIntersectionAngles_(azimuth, elevation);
-			if (!hit.has_value())
-				return std::nullopt;
-			if (hit->range > maxRange)
-				return std::nullopt;
-			return hit;
+			const auto cap = ellipsoidCapRange_(azimuth, elevation);
+			return terrainAlongPath_(azimuth, tan(elevation), cap ? min(maxRange, *cap) : maxRange);
 		}
 
 		/**
@@ -299,7 +285,7 @@ inline namespace coordinates
 			const PositionECEF<Datum> originEcef(ray.origin());
 			const LineOfSight         atOrigin(PositionGeodetic<Datum>(originEcef), m_opt);
 			const auto [azimuth, elevation] = atOrigin.directionToAzEl_(ray.direction().vector());
-			return atOrigin.terrainIntersectionAngles_(azimuth, elevation);
+			return atOrigin.terrainIntersection(azimuth, elevation);
 		}    //----------------------------------
 		//  VIEWSHED OVERLAY IMAGE
 		//----------------------------------
@@ -453,37 +439,17 @@ inline namespace coordinates
 				return units::length::meters<T>(groundHeight);
 		}
 
-		/**
-		 * @brief The terrain height (MSL) at a lat/lon, or nullopt when it lies outside the topography's coverage.
-		 * @details A bounded topography model (a single tile) signals out-of-coverage by throwing; the marcher
-		 *          treats that as "no terrain to hit here" and stops rather than propagating the exception, so a
-		 *          ray marched past the edge of coverage simply reads as clear.
-		 * @param[in] lat the sample latitude.
-		 * @param[in] lon the sample longitude.
-		 * @return the ground height in meters, or nullopt if the sample is outside the model's coverage.
-		 */
-		[[nodiscard]] std::optional<meters<T>> groundAt(const degrees<T> lat, const degrees<T> lon) const
-		{
-			try
-			{
-				return groundMeters(TopographyModel::orthometricHeight(lat, lon));
-			}
-			catch (const std::exception&)
-			{
-				return std::nullopt;
-			}
-		}
-
 		//----------------------------------
 		//  INTERNAL HELPERS
 		//----------------------------------
 
 		[[nodiscard]] meters<T> observerMSL_() const { return m_observerGeodetic.altitude().template to<meters<T>>(); }
 
-		[[nodiscard]] meters<T> rangeTo_(const PositionGeodetic<Datum>& tgt) const
+		// Relative to the curved surface a level ray rises by s^2 / (2R).
+		[[nodiscard]] meters<T> curvatureRise_(meters<T> range) const
 		{
-			const auto inv = coordinates::geodesicInverse(m_observerGeodetic, tgt);
-			return inv.distance().template to<units::length::meters<T>>();
+			const meters<T> radius = traits::datum_traits<Datum>::reference_ellipsoid::a();
+			return m_opt.useEarthCurvature ? (range * range) / (2.0 * radius) : meters<T>{};
 		}
 
 		[[nodiscard]] std::tuple<meters<T>, meters<T>, meters<T>> directionENUTo_(const PositionGeodetic<Datum>& tgt) const
@@ -593,113 +559,70 @@ inline namespace coordinates
 			return inv.distance().template to<units::length::meters<T>>();
 		}
 
-		/**
-		 * @brief Cast a local azimuth/elevation ray and find the first terrain intersection.
-		 *
-		 * Uses ellipsoid intersection to cap the search range (ray cannot hit terrain beyond the ellipsoid).
-		 *
-		 * @param[in] azimuth   Azimuth (0=North, 90=East)
-		 * @param[in] elevation Elevation above local horizon
-		 * @param[in] maxRange  Maximum along-surface range to search (will be clamped by ellipsoid hit)
-		 * @return First terrain hit, or std::nullopt if no terrain blocks the ray within range.
-		 */
-		[[nodiscard]] std::optional<TerrainHit> terrainIntersectionAngles_(const degrees<T> azimuth, const degrees<T> elevation) const
+		// March in surface distance until a sample is on or below the terrain. Then bisect
+		// the same height function, keeping the last blocked sample as the upper bound.
+		[[nodiscard]] std::optional<TerrainHit> terrainAlongPath_(const degrees<T> azimuth, const T slope, meters<T> limit) const
 		{
-			// The ellipsoid intersection only SHORTENS the search (a ray cannot hit terrain past where it dives
-			// below the ellipsoid); a level or upward beam never re-meets the ellipsoid, so the cap is simply the
-			// configured max range in that case -- it must never gate the terrain march off.
-			const auto sCap      = ellipsoidCapRange_(azimuth, elevation);
-			const auto maxMeters = sCap.has_value() ? min(*sCap, m_opt.maxRange) : m_opt.maxRange;
-			if (maxMeters <= 0.0_m)
+			limit = min(limit, m_opt.maxRange);
+			if (!(limit > 0.0_m))
 				return std::nullopt;
 
-			// Convert elevation to vertical slope per meter of surface distance.
-			const T slope = tan(elevation);
+			const auto observer = observerMSL_();
+			const auto growth   = std::max(1.0, m_opt.bracketGrowth);
+			auto       step     = max(1.0_m, m_opt.initialBracketStep);
 
-			const auto obsMSL = observerMSL_();
-
-			auto step = max(1.0_m, m_opt.initialBracketStep);
-			if (!(m_opt.bracketGrowth > 1.0))
-				step = std::max(step, 100.0_m);
-
-			auto s0 = 0.0_m;
-
-			// March outward with increasing step until we bracket (ray-ground) crossing.
-			// Earth-curvature drop: over surface range s the terrain falls s^2 / 2R below the observer's local
-			// tangent line, so a level ray clears distant terrain that a flat-Earth comparison would call a hit.
-			// Subtract the drop from the ground height (equivalently, let the ray rise relative to MSL with range).
-			const meters<T> earthRadius = meters<T>(traits::datum_traits<Datum>::reference_ellipsoid::a().value());
-
-			for (auto s1 = step; s1 <= maxMeters;)
+			meters<T>                 lower{};
+			auto                      range = min(limit, step);
+			std::optional<TerrainHit> hit;
+			auto                      remaining = m_opt.refineIterations;
+			for (;;)
 			{
-				const auto direct = coordinates::geodesicDirect(m_observerGeodetic, azimuth, s1);
-				const auto p      = direct.destination();
-
-				const auto pLat      = p.latitude().template to<degrees<T>>();
-				const auto pLon      = p.longitude().template to<degrees<T>>();
-				const auto groundOpt = groundAt(pLat, pLon);
-				if (!groundOpt.has_value())
-					break;    // marched beyond terrain coverage: no terrain to intersect farther out
-				const auto ground = *groundOpt;
-				const auto drop   = m_opt.useEarthCurvature ? (s1 * s1) / (2.0 * earthRadius) : meters<T>(0);
-				const auto rayH   = obsMSL + s1 * slope;
-				const T    f1     = (rayH - (ground - drop)).value();
-
-				if (f1 <= 0)
+				auto       point = coordinates::geodesicDirect(m_observerGeodetic, azimuth, range).destination();
+				const auto lat   = point.latitude().template to<degrees<T>>();
+				const auto lon   = point.longitude().template to<degrees<T>>();
+				meters<T>  ground;
+				try
 				{
-					// Bracket found [s0, s1]. Refine.
-					return refineTerrainHit_(azimuth, slope, s0, s1);
+					ground = groundMeters(TopographyModel::orthometricHeight(lat, lon));
+				}
+				catch (const std::exception&)
+				{
+					// Preserve the bounded-provider convention during search. A failed refinement
+					// must not turn a known obstruction into a clear path.
+					if (hit)
+						throw;
+					return std::nullopt;
 				}
 
-				s0 = s1;
-
-				// Grow step.
-				s1   = min(maxMeters, s1 + step);
-				step = step * m_opt.bracketGrowth;
-				step = min(step, 5000.0_m);
-				if (s1 == maxMeters)
-					break;
-			}
-
-			return std::nullopt;
-		}
-
-		[[nodiscard]] std::optional<TerrainHit> refineTerrainHit_(const degrees<T> azi, const T slope, meters<T> sLo, meters<T> sHi) const
-		{
-			const auto obsMSL = observerMSL_();
-
-			for (std::size_t i = 0; i < m_opt.refineIterations; ++i)
-			{
-				const meters<T> sMid{(sLo.value() + sHi.value()) * static_cast<T>(0.5)};
-				const auto      direct = coordinates::geodesicDirect(m_observerGeodetic, azi, sMid);
-				const auto      p      = direct.destination();
-
-				const auto pLat   = p.latitude().template to<degrees<T>>();
-				const auto pLon   = p.longitude().template to<degrees<T>>();
-				const auto ground = groundMeters(TopographyModel::orthometricHeight(pLat, pLon));
-				const auto rayH   = obsMSL + units::length::meters<T>{sMid.value() * slope};
-				const T    fMid   = (rayH - ground).value();
-
-				if (fMid <= static_cast<T>(0))
-					sHi = sMid;
+				const auto height = observer + range * slope + curvatureRise_(range);
+				if (height <= ground)
+				{
+					point.setAltitude(height);
+					hit = TerrainHit{point, range, height, ground};
+				}
 				else
-					sLo = sMid;
+					lower = range;
+
+				if (hit)
+				{
+					if (remaining == 0)
+						return hit;
+					--remaining;
+					range = lower + (hit->range - lower) * 0.5;
+					if (range == lower || range == hit->range)
+						return hit;
+				}
+				else
+				{
+					// Test the endpoint once, including when it precedes the first full step.
+					if (range == limit)
+						return std::nullopt;
+					range = min(limit, range + step);
+					if (!(range > lower))
+						return std::nullopt;
+					step = min(step * growth, 5000.0_m);
+				}
 			}
-
-			const auto direct = coordinates::geodesicDirect(m_observerGeodetic, azi, sHi);
-			const auto p      = direct.destination();
-			const auto pLat   = p.latitude().template to<degrees<T>>();
-			const auto pLon   = p.longitude().template to<degrees<T>>();
-			const auto ground = groundMeters(TopographyModel::orthometricHeight(pLat, pLon));
-			const auto rayH   = obsMSL + units::length::meters<T>{sHi.value() * slope};
-
-			TerrainHit hit;
-			hit.hit = p;
-			hit.hit.setAltitude(rayH);    // MSL height at intersection
-			hit.range     = sHi;
-			hit.rayHeight = rayH;
-			hit.ground    = ground;
-			return hit;
 		}
 
 		static void writePPM_(const std::string& filename, std::size_t width, std::size_t height, const std::vector<std::uint8_t>& rgb)
