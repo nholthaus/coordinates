@@ -31,7 +31,9 @@ namespace
 		void TearDown() override
 		{
 			if (!path.empty())
+			{
 				EXPECT_TRUE(fs::remove(path));
+			}
 		}
 
 		static units::degrees<> latitude(double row) { return units::degrees<>(-13.0 + row / 1200.0); }
