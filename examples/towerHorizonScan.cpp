@@ -58,7 +58,7 @@ using namespace coordinates::topography;
 using namespace coordinates::datums;
 using namespace units::literals;
 
-using Wgs = WGS84_G1674;
+using Wgs = WGS84_G1674_MSL;
 using Lla = PositionGeodetic<Wgs>;
 
 enum class BeamStatus { Blocked, Clear, Unknown };

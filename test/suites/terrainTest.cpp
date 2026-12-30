@@ -95,6 +95,7 @@ namespace
 #endif
 
 #if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+	using SeaLevel = PositionGeodetic<datums::WGS84_G1674_MSL>;
 	using Engine = LineOfSight<datums::WGS84_G1674, Terrain<Plane>>;
 	static_assert(!std::constructible_from<Engine, LLA>);
 	static_assert(!std::constructible_from<LineOfSight<datums::WGS84_G1674, Terrain<Canopy>>, LLA, Terrain<Canopy>>);
@@ -111,8 +112,8 @@ namespace
 
 	TEST(Terrain, CoverageIsRequiredDuringSearchAndRefinement)
 	{
-		const LLA site(0_deg, 0_deg, 20_m);
-		const LLA target(0_deg, 0.0006_deg, 20_m);
+		const SeaLevel site(0_deg, 0_deg, 20_m);
+		const SeaLevel target(0_deg, 0.0006_deg, 20_m);
 		const LineOfSight gap(site, Terrain{Plane{0_m, 0.0002, 0.0004}}, flatOptions());
 		expectError(gap.tryTerrainIntersection(90_deg, 0_deg), TerrainError::NoData);
 		expectError(gap.tryLineOfSightTerrain(target), TerrainError::NoData);
@@ -122,32 +123,72 @@ namespace
 		// 30 m is blocked. Refinement at 15 m requires an unavailable sample.
 		const LineOfSight refine(site, Terrain{Plane{0_m, 0.0001, 0.0002}}, flatOptions());
 		expectError(refine.tryTerrainIntersection(90_deg, -45_deg), TerrainError::NoData);
-		const LineOfSight outside(LLA(2_deg, 0_deg, 20_m), Terrain{Plane{0_m}}, flatOptions());
+		const LineOfSight outside(SeaLevel(2_deg, 0_deg, 20_m), Terrain{Plane{0_m}}, flatOptions());
 		EXPECT_THROW((void)outside.observerAGL(), TerrainException);
 		expectError(outside.tryTerrainIntersection(90_deg, 0_deg), TerrainError::OutsideCoverage);
 		const LineOfSight missingOrigin(site, Terrain{Plane{0_m, -0.0001, 0.0001}}, flatOptions());
 		expectError(missingOrigin.tryLineOfSightTerrain(target), TerrainError::NoData);
-		EXPECT_TRUE(missingOrigin.lineOfSightTerrain(LLA(0_deg, 0_deg, 50_m)));
+		EXPECT_TRUE(missingOrigin.lineOfSightTerrain(SeaLevel(0_deg, 0_deg, 50_m)));
 		expectError(missingOrigin.tryTerrainIntersection(90_deg, 0_deg), TerrainError::NoData);
 	}
 
 	TEST(Terrain, CompleteMissAndConfirmedBlockageRemainDecisive)
 	{
-		const LLA site(0_deg, 0_deg, 20_m);
+		const SeaLevel site(0_deg, 0_deg, 20_m);
 		const LineOfSight los(site, Terrain{Plane{-5_m}}, flatOptions());
 		EXPECT_EQ(25_m, los.observerAGL());
 		const auto miss = los.tryTerrainIntersection(90_deg, 0_deg);
 		ASSERT_TRUE(miss.has_value());
 		EXPECT_FALSE(miss->has_value());
-		EXPECT_TRUE(los.lineOfSightTerrain(LLA(0_deg, 0.0006_deg, 20_m)));
+		EXPECT_TRUE(los.lineOfSightTerrain(SeaLevel(0_deg, 0.0006_deg, 20_m)));
 		const auto hit = los.tryTerrainIntersection(90_deg, -45_deg);
 		ASSERT_TRUE(hit && hit->has_value());
 		EXPECT_NEAR(25.0, (**hit).range.value(), 0.001);
-		expectError(los.tryLineOfSightTerrain(LLA(0_deg, 0.002_deg, 20_m)), TerrainError::RangeLimit);
-		EXPECT_FALSE(los.lineOfSightTerrain(LLA(0_deg, 0.002_deg, -100_m)));
-		const auto fromOtherSite = los.tryTerrainIntersection(ray(LLA(0_deg, 0_deg, 40_m), 90_deg, -45_deg));
+		expectError(los.tryLineOfSightTerrain(SeaLevel(0_deg, 0.002_deg, 20_m)), TerrainError::RangeLimit);
+		EXPECT_FALSE(los.lineOfSightTerrain(SeaLevel(0_deg, 0.002_deg, -100_m)));
+#if defined(COORDINATES_ENABLE_EGM96) && COORDINATES_ENABLE_EGM96
+		const auto fromOtherSite = los.tryTerrainIntersection(ray(LLA(0_deg, 0_deg, 57.162_m), 90_deg, -45_deg));
 		ASSERT_TRUE(fromOtherSite && fromOtherSite->has_value());
 		EXPECT_NEAR(45.0, (**fromOtherSite).range.value(), 0.001);
+#endif
+	}
+
+	TEST(Terrain, RespectsTheObserverAndTargetHeightReferences)
+	{
+		// EGM96 grid node (row 360, column 0) is +17.162 m. A GPS height of 20 m is 2.838 m MSL.
+		const Terrain field{Plane{-5_m}};
+		const LLA gps(0_deg, 0_deg, 20_m);
+		const SeaLevel msl(0_deg, 0_deg, 2.838_m);
+		const LineOfSight survey(gps, field, flatOptions());
+		const LineOfSight site(msl, field, flatOptions());
+		EXPECT_NEAR(7.838, site.observerAGL().value(), 1e-10);
+		const auto beam = ray(gps, 90_deg, -45_deg);
+#if defined(COORDINATES_ENABLE_EGM96) && COORDINATES_ENABLE_EGM96
+		const Engine cartesian(ECEF(6378157_m, 0_m, 0_m), field, flatOptions());
+		EXPECT_NEAR(7.838, survey.observerAGL().value(), 1e-10);
+		EXPECT_NEAR(7.838, cartesian.observerAGL().value(), 1e-6);
+		const auto hit = survey.terrainIntersection(90_deg, -45_deg);
+		const auto fromRay = site.terrainIntersection(beam);
+		ASSERT_TRUE(hit && fromRay);
+		EXPECT_NEAR(7.838, hit->range.value(), 1e-4);
+		EXPECT_NEAR(7.838, fromRay->range.value(), 1e-4);
+		EXPECT_NEAR(-5, hit->rayHeight.value(), 1e-4);
+		EXPECT_NEAR(-5, fromRay->hit.altitude().value(), 1e-4);
+		EXPECT_NEAR(-5, SeaLevel(hit->hit).altitude().value(), 1e-4);
+		// A target at 10 m ellipsoidal height is below this surface, one at 10 m MSL is above.
+		const LLA low(0_deg, 0.0006_deg, 10_m);
+		const SeaLevel high(0_deg, 0.0006_deg, 10_m);
+		EXPECT_FALSE(survey.lineOfSightTerrain(low));
+		EXPECT_FALSE(site.lineOfSightTerrain(low));
+		EXPECT_TRUE(survey.lineOfSightTerrain(high));
+		EXPECT_TRUE(site.lineOfSightTerrain(high));
+#else
+		EXPECT_THROW((void)survey.observerAGL(), TerrainException);
+		expectError(survey.tryTerrainIntersection(90_deg, -45_deg), TerrainError::ConversionUnavailable);
+		expectError(site.tryTerrainIntersection(beam), TerrainError::ConversionUnavailable);
+		expectError(site.tryLineOfSightTerrain(gps), TerrainError::ConversionUnavailable);
+		expectError(survey.tryLineOfSightTerrain(msl), TerrainError::ConversionUnavailable);
+#endif
 	}
 
 	struct ThrowingModel
@@ -168,7 +209,7 @@ namespace
 		const LineOfSight<datums::WGS84_G1674, NonfiniteModel> invalid(site, flatOptions());
 		expectError(invalid.tryTerrainIntersection(90_deg, 0_deg), TerrainError::ReadFailure);
 #if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
-		const LineOfSight<datums::WGS84_G1674> dted(site, flatOptions());
+		const LineOfSight<datums::WGS84_G1674_MSL> dted(SeaLevel(0_deg, 0_deg, 20_m), flatOptions());
 		expectError(dted.tryTerrainIntersection(90_deg, 0_deg), TerrainError::OutsideCoverage);
 #endif
 	}

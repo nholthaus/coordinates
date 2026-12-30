@@ -1296,12 +1296,21 @@ does not load a correction grid or change the reference of the input heights.
 
 ## Visibility
 
-With line of sight enabled, supply an orthometric terrain source. The observer
-and target altitudes must use the same mean sea level reference as the source,
-including when you use plain `LLA`. Convert ellipsoidal heights before calling.
+With line of sight enabled, supply an orthometric terrain source. Use
+`PositionGeodetic<WGS84_G1674_MSL>` for heights measured from EGM96.
+If you previously placed a mean sea level height in `LLA`, change the point
+type to match the measurement. `LLA` always means ellipsoidal height.
+The query converts ellipsoidal heights to the terrain reference, including
+the origin of an ECEF ray. The hit position uses the observer's datum.
+`rayHeight` and `ground` use the terrain reference.
+
+Matching heights need no geoid table for ground clearance or flat paths.
+Ellipsoid checks and ECEF rays also require the model when working in
+mean sea level coordinates. A missing correction gives
+`TerrainError::ConversionUnavailable` or a `TerrainException` on throwing calls.
 
 ```cpp
-const LLA observer(-12.98_deg, 141.98_deg, 100_m);
+const PositionGeodetic<WGS84_G1674_MSL> observer(-12.98_deg, 141.98_deg, 100_m);
 const LineOfSight los(observer, terrain);
 const auto result = los.tryTerrainIntersection(90_deg, -10_deg, 500_m);
 if (!result)

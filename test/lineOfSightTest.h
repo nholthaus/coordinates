@@ -409,7 +409,7 @@ inline namespace coordinates
 		LineOfSightOptions options;
 		options.useEarthCurvature = false;
 		options.threadCount = 2;
-		const PositionGeodetic<datums::WGS84_G1674> observer(0.05_deg, 0.02_deg, 50_m);
+		const PositionGeodetic<datums::WGS84_G1674_MSL> observer(0.05_deg, 0.02_deg, 50_m);
 		const LineOfSight los(observer, Terrain{SparseSurface{}}, options);
 		const auto path = std::filesystem::temp_directory_path() / "coordinates_los_missing.ppm";
 		los.saveViewshedOverlayPPM(&tile, 0.01_deg, path.string());
@@ -441,9 +441,9 @@ inline namespace coordinates
 		ASSERT_TRUE(tile) << "Failed to load DTED tile w115_n37.dt2";
 
 		// Observer: center of tile, slightly above ground
-		const PositionGeodetic<WGS84_G1674> observer(37.0566666667_deg, -114.5633333333_deg, 762.0_m);
+		const PositionGeodetic<WGS84_G1674_MSL> observer(37.0566666667_deg, -114.5633333333_deg, 762.0_m);
 
-		LineOfSight<WGS84_G1674> los(observer);
+		LineOfSight<WGS84_G1674_MSL> los(observer);
 
 		// Output path
 		std::filesystem::path out = std::filesystem::temp_directory_path() / "coordinates_los_w115_n37.ppm";

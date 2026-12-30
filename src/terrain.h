@@ -35,6 +35,7 @@
 #include "heightKinds.h"
 #include "terrainResult.h"
 
+#include <cmath>
 #include <concepts>
 #include <limits>
 #include <type_traits>
@@ -43,6 +44,55 @@
 inline namespace coordinates
 {
 	enum class TerrainSurface { Ground, TopSurface, Unspecified };
+
+	namespace terrainDetail
+	{
+		// A dataset can name a vertical reference even in builds that omit its correction table.
+		template<class Vertical>
+		inline constexpr bool hasCorrection = is_vertical_datum<Vertical>
+#if !defined(COORDINATES_ENABLE_EGM96) || !COORDINATES_ENABLE_EGM96
+		                                      && !std::same_as<Vertical, geoids::EGM96>
+#endif
+#if !defined(COORDINATES_ENABLE_GEOID12A) || !COORDINATES_ENABLE_GEOID12A
+		                                      && !std::same_as<Vertical, geoids::GEOID12A>
+#endif
+#if !defined(COORDINATES_ENABLE_USGG2012) || !COORDINATES_ENABLE_USGG2012
+		                                      && !std::same_as<Vertical, geoids::USGG2012>
+#endif
+		        ;
+
+		/// Keep matching references exact, even when no model is linked. Only the height changes.
+		template<class From, class To>
+		[[nodiscard]] TerrainResult<meters<>> convertHeight(degrees<> lat, degrees<> lon, meters<> height)
+		{
+			if constexpr (std::same_as<From, To>)
+				return height;
+			else if constexpr (!hasCorrection<From> || !hasCorrection<To>)
+				return std::unexpected(TerrainError::ConversionUnavailable);
+			else
+			{
+				if (!(lat >= -90_deg && lat <= 90_deg && lon >= -180_deg && lon <= 180_deg))
+					return std::unexpected(TerrainError::InvalidLocation);
+				try
+				{
+					const auto h = traits::detail::convertToEllipsoidHeight<From>(lat, lon, height);
+					const auto converted = traits::detail::convertFromEllipsoidHeight<To>(lat, lon, h);
+					if (!std::isfinite(converted.value()))
+						return std::unexpected(TerrainError::ConversionUnavailable);
+					return converted;
+				}
+				catch (const TerrainException& error)
+				{
+					return std::unexpected(error.error());
+				}
+				catch (const std::runtime_error&)
+				{
+					// Regional geoid tables reject a point outside their bounds.
+					return std::unexpected(TerrainError::ConversionUnavailable);
+				}
+			}
+		}
+	}
 
 	/// One referenced elevation. A geoid can be named even when its correction table is unavailable.
 	template<class Horizontal, class Vertical, TerrainSurface Surface>
