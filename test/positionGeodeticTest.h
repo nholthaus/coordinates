@@ -116,7 +116,54 @@ namespace
 	}
 
 
-	// TESTS THE  MEMBER
+	TEST_F(PositionGeodeticTest, keepsDistinctAxesAcrossStorageUnits)
+	{
+		using Geographic = PositionGeodetic<datums::ITRS2014>;
+		using Radians    = PositionGeodetic<datums::ITRS2014, units::angle::radians, units::length::feet>;
+		using Earth      = PositionECEF<datums::ITRS2014>;
+		const Radians station(0_deg, 90_deg, 10_ft, 2025_yr);
+		const Geographic degreesPoint(station);
+		EXPECT_UNITS_NEAR(0_deg, std::get<0>(degreesPoint.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(90_deg, std::get<1>(degreesPoint.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(3.048_m, std::get<2>(degreesPoint.point()), 1.0e-12_m);
+		const Earth ecef(station);
+		EXPECT_UNITS_NEAR(0_m, ecef.x(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(6378140.048_m, ecef.y(), 1.0e-8_m);
+		EXPECT_UNITS_NEAR(0_m, ecef.z(), 1.0e-8_m);
+		const Radians back(Earth(0_m, 6378140.048_m, 0_m, 2025_yr));
+		EXPECT_UNITS_NEAR(0_deg, std::get<0>(back.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(90_deg, std::get<1>(back.point()), 1.0e-12_deg);
+		EXPECT_UNITS_NEAR(10_ft, std::get<2>(back.point()), 1.0e-8_m);
+		EXPECT_UNITS_EQ(2025_yr, back.date());
+
+		using From = Radians::reference_frame;
+		using To   = Earth::reference_frame;
+		const Radians city(42.36_deg, -71.06_deg, 50_ft, 2020_yr);
+		const Earth expected(Geographic(42.36_deg, -71.06_deg, 15.24_m, 2020_yr));
+		const auto check = [&](const CartesianTuple& xyz)
+		{
+			EXPECT_UNITS_NEAR(expected.x(), xyz.x(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(expected.y(), xyz.y(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(expected.z(), xyz.z(), 1.0e-8_m);
+		};
+		check(convert<From, To>(city.point()));
+		check(convert<From, To>(city.point(), city.frameData()));
+		check(convert<From, To>(city.point(), city.frameData(), expected.frameData()));
+		check(convert<From, To, FrameData, FrameData>(city.point(), city.frameData(), expected.frameData()));
+
+		// Also exercise runtime values, including nonzero angles of opposite signs.
+		for (int lat = -88; lat <= 88; lat += 4)
+			for (int lon = -180; lon <= 180; lon += 5)
+			{
+				const Geographic p(degrees<>(lat), degrees<>(lon), 15.24_m);
+				const Earth reference(p);
+				const Earth mixed{Radians(p)};
+				EXPECT_UNITS_NEAR(reference.x(), mixed.x(), 1.0e-8_m);
+				EXPECT_UNITS_NEAR(reference.y(), mixed.y(), 1.0e-8_m);
+				EXPECT_UNITS_NEAR(reference.z(), mixed.z(), 1.0e-8_m);
+			}
+	}
+
 	TEST_F(PositionGeodeticTest, tupleConstructor)
 	{
 		coordinates::SphericalTuple t(1.0_deg, 2.0_deg, 3.0_m);
@@ -234,13 +281,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_nad83.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_nad83.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		PositionGeodetic<datums::NAD83> nevadaCalculated3D(nevada_wgs84);
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_nad83.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_nad83.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, implicitConversionConstructor_NAD83toWGS84)
@@ -266,13 +313,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_wgs84.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_wgs84.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		LLA nevadaCalculated3D(nevada_nad83);
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_wgs84.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_wgs84.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, implicitConversionConstructor_WGS84MSLtoWGS84)
@@ -287,7 +334,7 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_nad83.point()), std::get<0>(bostonCalculated.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_nad83.point()), std::get<1>(bostonCalculated.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated.point()), 5.0e-5_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated.point()), 5.0e-5_m);
 	}
 
 	TEST_F(PositionGeodeticTest, assignment)
@@ -479,13 +526,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_nad83.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_nad83.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_nad83.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		PositionGeodetic<datums::NAD83> nevadaCalculated3D = nevada_wgs84;
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_nad83.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_nad83.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_nad83.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, implicitConversionAssignment_NAD83toWGS84)
@@ -511,13 +558,13 @@ namespace
 
 		EXPECT_UNITS_NEAR(std::get<0>(boston_wgs84.point()), std::get<0>(bostonCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(boston_wgs84.point()), std::get<1>(bostonCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(boston_wgs84.point()), std::get<2>(bostonCalculated3D.point()), 5.0e-4_m);
 
 		LLA nevadaCalculated3D = nevada_nad83;
 
 		EXPECT_UNITS_NEAR(std::get<0>(nevada_wgs84.point()), std::get<0>(nevadaCalculated3D.point()), 5.0e-9_deg);
 		EXPECT_UNITS_NEAR(std::get<1>(nevada_wgs84.point()), std::get<1>(nevadaCalculated3D.point()), 5.0e-9_deg);
-		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_deg);
+		EXPECT_UNITS_NEAR(std::get<2>(nevada_wgs84.point()), std::get<2>(nevadaCalculated3D.point()), 5.0e-4_m);
 	}
 
 	TEST_F(PositionGeodeticTest, isNull)
@@ -541,16 +588,12 @@ namespace
 
 	TEST_F(PositionGeodeticTest, isSame)
 	{
-		using LLA_ft = PositionGeodetic<datums::WGS84_G1674, units::length::feet>;
-		using LLA_nm = PositionGeodetic<datums::WGS84_G1674, units::length::nanometers>;
-
 		LLA lla(42.3601_deg, -71.0589_deg, 0.0_m);
 		LLA exactlySame(42.3601_deg, -71.0589_deg, 0.0_m);
 		LLA close(42.36011_deg, -71.05891_deg, 0.0_m);
 		LLA closeButNoCigar(42.36012_deg, -71.05892_deg, 0.0_m);
 
 		LLA  angleTolerance(0.00001_deg, 0.00001_deg, 0.0_m);
-		ECEF meterTolerance(1.0_m, 1.0_m, 1.0_m);
 
 		// exactly same, default tolerance
 		EXPECT_TRUE(lla.isSame(exactlySame));
@@ -576,22 +619,44 @@ namespace
 		EXPECT_UNITS_NEAR(3900253.57184229_m, NYC.distance(LA), 5.0e-9_m);
 	}
 
+	// The directional two-point measurement family (a.measureTo(b)): each returns its distinctly-tagged
+	// kind and agrees with the existing accessor / free function it forwards to.
+	TEST_F(PositionGeodeticTest, measurementMembers)
+	{
+		LLA NYC(40.7128_deg, -74.0059_deg, 30.0_km);
+		LLA LA(34.0522_deg, -118.2437_deg, 30.0_km);
+
+		// euclidean and slant range are the same straight-line magnitude, differently tagged.
+		static_assert(std::is_same_v<decltype(NYC.euclideanDistanceTo(LA)), ranges::Euclidean>);
+		static_assert(std::is_same_v<decltype(NYC.slantRangeTo(LA)), ranges::Euclidean>);
+		EXPECT_UNITS_NEAR(NYC.distance(LA), NYC.euclideanDistanceTo(LA), 5.0e-9_m);
+		EXPECT_UNITS_NEAR(NYC.euclideanDistanceTo(LA), NYC.slantRangeTo(LA), 5.0e-9_m);
+
+		// geodesicDistanceTo is the uniform-named companion to distanceTo (surface distance).
+		static_assert(std::is_same_v<decltype(NYC.geodesicDistanceTo(LA)), ranges::Geodesic>);
+		EXPECT_UNITS_NEAR(NYC.distanceTo(LA), NYC.geodesicDistanceTo(LA), 5.0e-9_m);
+
+		// bearingTo is the initial bearing.
+		static_assert(std::is_same_v<decltype(NYC.bearingTo(LA)), angles::Azimuth>);
+		EXPECT_UNITS_NEAR(NYC.initialBearingTo(LA), NYC.bearingTo(LA), 1.0e-9_deg);
+	}
+
 	TEST_F(PositionGeodeticTest, latitude)
 	{
 		LLA NYC(40.7128_deg, -74.0059_deg, 30.0_km);
-		EXPECT_EQ(40.7128_deg, NYC.latitude());
+		EXPECT_UNITS_EQ(40.7128_deg, NYC.latitude());
 	}
 
 	TEST_F(PositionGeodeticTest, longitude)
 	{
 		LLA NYC(40.7128_deg, -74.0059_deg, 30.0_km);
-		EXPECT_EQ(-74.0059_deg, NYC.longitude());
+		EXPECT_UNITS_EQ(-74.0059_deg, NYC.longitude());
 	}
 
 	TEST_F(PositionGeodeticTest, altitude)
 	{
 		LLA NYC(40.7128_deg, -74.0059_deg, 30.0_km);
-		EXPECT_EQ(30000.0_m, NYC.altitude());
+		EXPECT_UNITS_EQ(30000.0_m, NYC.altitude());
 	}
 
 	TEST_F(PositionGeodeticTest, date)
@@ -605,9 +670,9 @@ namespace
 		LLA NYC;
 		NYC.setLatitude(40.7128_deg);
 
-		EXPECT_EQ(40.7128_deg, NYC.latitude());
-		EXPECT_EQ(0.0_deg, NYC.longitude());
-		EXPECT_EQ(0.0_m, NYC.altitude());
+		EXPECT_UNITS_EQ(40.7128_deg, NYC.latitude());
+		EXPECT_UNITS_EQ(0.0_deg, NYC.longitude());
+		EXPECT_UNITS_EQ(0.0_m, NYC.altitude());
 	}
 
 	TEST_F(PositionGeodeticTest, setLongitude)
@@ -615,9 +680,9 @@ namespace
 		LLA NYC;
 		NYC.setLongitude(-74.0059_deg);
 
-		EXPECT_EQ(0.0_deg, NYC.latitude());
-		EXPECT_EQ(-74.0059_deg, NYC.longitude());
-		EXPECT_EQ(0.0_m, NYC.altitude());
+		EXPECT_UNITS_EQ(0.0_deg, NYC.latitude());
+		EXPECT_UNITS_EQ(-74.0059_deg, NYC.longitude());
+		EXPECT_UNITS_EQ(0.0_m, NYC.altitude());
 	}
 
 	TEST_F(PositionGeodeticTest, setAltitude)
@@ -625,9 +690,9 @@ namespace
 		LLA NYC;
 		NYC.setAltitude(30.0_km);
 
-		EXPECT_EQ(0.0_deg, NYC.latitude());
-		EXPECT_EQ(0.0_deg, NYC.longitude());
-		EXPECT_EQ(30.0_km, NYC.altitude());
+		EXPECT_UNITS_EQ(0.0_deg, NYC.latitude());
+		EXPECT_UNITS_EQ(0.0_deg, NYC.longitude());
+		EXPECT_UNITS_EQ(30.0_km, NYC.altitude());
 	}
 
 	TEST_F(PositionGeodeticTest, ostream)

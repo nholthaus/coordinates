@@ -36,6 +36,9 @@
 
 #include <units.h>
 
+#include "angles.h"
+#include "point.h"
+
 inline namespace coordinates
 {
 	//	----------------------------------------------------------------------------
@@ -67,7 +70,7 @@ inline namespace coordinates
 		 */
 		explicit GeodesicDirectResult()
 		    : m_destination()
-		    , m_finalBearing(0.0_deg)
+		    , m_finalBearing(0.0)
 		{
 		}
 
@@ -77,7 +80,7 @@ inline namespace coordinates
 		 * @param[in]	destination		Destination geodetic point.
 		 * @param[in]	finalBearing	Forward azimuth at destination, normalized to [0, 360).
 		 */
-		explicit GeodesicDirectResult(const GeodeticPointType& destination, const degrees<> finalBearing)
+		explicit GeodesicDirectResult(const GeodeticPointType& destination, const units::angle::degrees<> finalBearing)
 		    : m_destination(destination)
 		    , m_finalBearing(finalBearing)
 		{
@@ -87,6 +90,9 @@ inline namespace coordinates
 		//////////////////////////////////////////////////////////////////////////
 		//		ACCESSORS
 		//////////////////////////////////////////////////////////////////////////
+
+		/// A position takes the endpoint. Keep the full result when the arrival bearing matters.
+		[[nodiscard]] operator GeodeticPointType() const { return m_destination; }
 
 		/**
 		 * @brief		Returns the destination point.
@@ -101,14 +107,14 @@ inline namespace coordinates
 		 * @brief		Returns the forward azimuth at destination.
 		 * @return		Final bearing at destination, normalized to [0, 360).
 		 */
-		degrees<> finalBearing() const
+		angles::Azimuth finalBearing() const
 		{
-			return m_finalBearing;
+			return angles::Azimuth(m_finalBearing);
 		}
 
 	private:
 		GeodeticPointType m_destination;
-		degrees<> m_finalBearing;
+		units::angle::degrees<> m_finalBearing;
 	};
 }
 

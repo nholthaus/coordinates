@@ -1,0 +1,544 @@
+//--------------------------------------------------------------------------------------------------
+//
+//	Coordinates: A compile-time c++23 coordinate conversion library based on `units`
+//
+//--------------------------------------------------------------------------------------------------
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+// and associated documentation files (the "Software"), to deal in the Software without
+// restriction, including without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+// BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+//--------------------------------------------------------------------------------------------------
+//
+// Copyright (c) 2016 Nic Holthaus
+//
+//--------------------------------------------------------------------------------------------------
+//
+// The single coordinate value template. `Coordinate<Frame, Tuple>` holds -- once -- the behaviour that the
+// five position classes (ECEF, geodetic, ENU, NED, AER) previously copy-pasted: it stores the frame's tuple
+// plus its frame data, exposes the point/frame-data interface the conversion machinery needs, and provides one
+// converting constructor that turns any convertible point into this frame. What differs per frame -- the axis
+// accessor names and return types, and whether the frame is a local (origin-carrying) one -- comes from
+// `frame_axes<Frame>`, so this body never mentions x/latitude/azimuth. The friendly names (ECEF, LLA, ...) are
+// alias templates of this. Storage IS the tuple (not named scalars), which is what makes the body uniform
+// across frames whose components are heterogeneous (a geodetic point is angle/angle/length, an AER point is
+// angle/angle/range).
+//
+//--------------------------------------------------------------------------------------------------
+
+#ifndef coordinate_h
+#define coordinate_h
+
+//------------------------
+//	INCLUDES
+//------------------------
+
+#include <cassert>
+#include <ostream>
+#include <stdexcept>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+#include <units.h>
+
+#include "algorithm.h"
+#include "axisAccessors.h"
+#include "frameAxes.h"
+#include "frameOfReference.h"
+#include "point.h"
+#include "terrain.h"
+
+inline namespace coordinates
+{
+	inline namespace traits
+	{
+		namespace detail
+		{
+			template<class V, class Frame>
+			concept displacement_for = is_vector<V> && is_cartesian_frame<Frame> &&
+			        std::same_as<typename vector_traits<V>::reference_frame, Frame> &&
+			        units::Length<std::tuple_element_t<0, typename vector_traits<V>::tuple_type>> &&
+			        units::Length<std::tuple_element_t<1, typename vector_traits<V>::tuple_type>> &&
+			        units::Length<std::tuple_element_t<2, typename vector_traits<V>::tuple_type>> &&
+			        requires(const V& v) { v.frameData(); };
+		}
+	}
+
+	//	----------------------------------------------------------------------------
+	//	CLASS		Coordinate
+	//  ----------------------------------------------------------------------------
+	///	@brief		A position in a frame of reference: the one template every position type is an alias of.
+	///	@details	Stores the frame's `Tuple` value plus its `FrameData`. Converting from any other point runs
+	///				the shared conversion machinery, branching on whether `Frame` is a local (origin-carrying)
+	///				frame. Named axis accessors live in the frame-constrained free functions that read
+	///				`frame_axes<Frame>`, not here.
+	///	@tparam		Frame		the frame of reference this coordinate is expressed in.
+	///	@tparam		Tuple		the frame's tuple type (e.g. `CartesianTuple`, `SphericalTuple`).
+	///	@tparam		FrameDataType	the ancillary frame data type (defaults to `FrameData`).
+	//  ----------------------------------------------------------------------------
+	template<class Frame, class Tuple, class FrameDataType>
+	class Coordinate : public traits::AxisAccessors<Frame, Coordinate<Frame, Tuple, FrameDataType>, Tuple>
+	{
+		template<std::size_t I>
+		using axis = traits::detail::axis_input<Frame, Tuple, I>;
+
+		template<std::size_t I>
+		using origin_axis = traits::detail::axis_input<coordinateFrames::Geodetic3DFrame<typename traits::frame_traits<Frame>::datum_type>, SphericalTuple, I>;
+
+	public:
+		//////////////////////////////////////////////////////////////////////////
+		//		PUBLIC TYPES
+		//////////////////////////////////////////////////////////////////////////
+
+		using reference_frame = Frame;
+		using tuple_type      = Tuple;
+		using frame_data_type = FrameDataType;
+		using datum_type      = typename traits::frame_traits<Frame>::datum_type;
+
+		//////////////////////////////////////////////////////////////////////////
+		//		CONSTRUCTORS
+		//////////////////////////////////////////////////////////////////////////
+
+		/// Default: the zero point at the datum epoch.
+		constexpr Coordinate()
+		    : m_point{}
+		    , m_frameData(datum_type::epoch())
+		{
+		}
+
+		/// Accept ordinary units or the matching named quantities, with an optional observation date.
+		template<std::same_as<years<>> Date = years<>>
+		explicit constexpr Coordinate(axis<0> c0, axis<1> c1, axis<2> c2, Date date = datum_type::epoch())
+		    : m_point(c0.value, c1.value, c2.value)
+		    , m_frameData(date)
+		{
+		}
+
+		/// From a tuple value at an optional observation date.
+		explicit constexpr Coordinate(const Tuple& point, years<> dateOfObservation = datum_type::epoch())
+		    : m_point(point)
+		    , m_frameData(dateOfObservation)
+		{
+		}
+
+		//======================================================
+		//	LOCAL-FRAME CONSTRUCTORS (origin-carrying: ENU/NED/AER)
+		//======================================================
+		//	A local (tangent) frame's coordinate carries the geodetic origin its axes are pinned to, stored in
+		//	`m_frameData.origin`. These constructors set both the local components and that origin; they exist
+		//	only for local frames (`is_local_frame<Frame>`), so a global frame never gains an origin argument.
+
+		/// The stored type of axis `I` (from the frame's `Tuple`, which is complete here).
+		template<std::size_t I>
+		using slot_type = std::tuple_element_t<I, Tuple>;
+
+		/// Resolve terrain exactly once. The position stores its ordinary datum height and observation date.
+		template<class Dataset>
+		    requires std::same_as<Frame, coordinateFrames::Geodetic3DFrame<datum_type>> &&
+		             requires(const Dataset& source) { terrainDetail::groundFor<datum_type>(source); }
+		explicit Coordinate(axis<0> lat, axis<1> lon, const heights::AboveGroundLevel<Dataset>& agl,
+		                    years<> date = datum_type::epoch())
+		    : Coordinate(lat, lon, terrainDetail::resolveHeight<datum_type>(lat.value, lon.value, agl), date)
+		{
+		}
+
+		/// The geodetic origin type a local frame is pinned to.
+		using local_origin_type = PositionGeodetic<datum_type>;
+
+		/// Local components plus the origin's geodetic (latitude, longitude, altitude) and an optional date.
+		template<class Frame_ = Frame>
+		    requires(traits::is_local_frame<Frame_>)
+		constexpr Coordinate(axis<0> c0, axis<1> c1, axis<2> c2, origin_axis<0> latitude0, origin_axis<1> longitude0,
+		                     origin_axis<2> altitude0, years<> dateOfObservation = datum_type::epoch())
+		    : m_point(c0.value, c1.value, c2.value)
+		    , m_frameData(SphericalTuple(latitude0.value, longitude0.value, altitude0.value), dateOfObservation)
+		    , m_hasOrigin(true)
+		{
+		}
+
+		/// Local components plus the origin (any point convertible to the geodetic origin) and an optional date.
+		template<traits::is_point OriginPoint>
+		    requires(traits::is_local_frame<Frame>)
+		constexpr Coordinate(axis<0> c0, axis<1> c1, axis<2> c2, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
+		    : m_point(c0.value, c1.value, c2.value)
+		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
+		    , m_hasOrigin(true)
+		{
+		}
+
+		/// A local coordinate tuple plus the origin (any point convertible to the geodetic origin) and a date.
+		template<traits::is_point OriginPoint>
+		    requires(traits::is_local_frame<Frame>)
+		constexpr Coordinate(const Tuple& point, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
+		    : m_point(point)
+		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
+		    , m_hasOrigin(true)
+		{
+		}
+
+		/// A source point converted into this local frame, anchored at the given origin, at a given date. The
+		/// origin and date are those the caller supplied here (this coordinate's frame), NOT the source's:
+		/// re-projecting `point` into this frame leaves the anchor/date exactly as constructed.
+		template<traits::is_point SourcePoint, traits::is_point OriginPoint>
+		    requires(traits::is_local_frame<Frame>)
+		Coordinate(const SourcePoint& point, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
+		    : m_point{}
+		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
+		    , m_hasOrigin(true)
+		{
+			project(point);
+		}
+
+		/// The zero local coordinate at a given geodetic origin and an optional date. Takes exactly the
+		/// geodetic origin type (not a template) so a single geodetic argument resolves here as an exact match,
+		/// while a single argument of any OTHER point type resolves to the converting constructor.
+		template<class Frame_ = Frame>
+		    requires(traits::is_local_frame<Frame_>)
+		explicit constexpr Coordinate(const local_origin_type& origin, years<> dateOfObservation = datum_type::epoch())
+		    : m_point{}
+		    , m_frameData(origin.point(), dateOfObservation)
+		    , m_hasOrigin(true)
+		{
+		}
+
+		constexpr Coordinate(const Coordinate&) = default;
+		constexpr Coordinate(Coordinate&&)      = default;
+		constexpr ~Coordinate()                 = default;
+
+		/// Copy assignment. A global frame copies members directly. A local (origin-carrying) frame preserves
+		/// its OWN origin: if the source shares it, this is a plain copy; if it differs, the source is
+		/// re-projected into this coordinate's frame (so `enuAtBoston = enuAtLexington` translates rather than
+		/// silently adopting Lexington). Same behavior the per-class bodies had before the collapse.
+		constexpr Coordinate& operator=(const Coordinate& other)
+		{
+			if (this == &other)
+				return *this;
+			if constexpr (traits::is_local_frame<Frame>)
+			{
+				if (!m_hasOrigin || m_frameData.origin == other.m_frameData.origin)
+				{
+					m_point     = other.m_point;
+					m_frameData = other.m_frameData;
+					m_hasOrigin = m_hasOrigin || other.m_hasOrigin;
+					return *this;
+				}
+				return assignReprojecting(other);
+			}
+			else
+			{
+				m_point     = other.m_point;
+				m_frameData = other.m_frameData;
+				return *this;
+			}
+		}
+
+		constexpr Coordinate& operator=(Coordinate&& other) noexcept(!traits::is_local_frame<Frame>)
+		{
+			*this = static_cast<const Coordinate&>(other);
+			return *this;
+		}
+
+		/// Converting constructor: build this frame's coordinate from any other point, running the conversion
+		/// pipeline. Delegates to the converting assignment so the two share one implementation.
+		template<class P>
+		    requires(traits::is_point<P> && !std::same_as<std::remove_cvref_t<P>, Coordinate>)
+		Coordinate(const P& point)
+		    : Coordinate()
+		{
+			*this = point;
+		}
+
+		/// Converting assignment from any other point type: the single conversion implementation.
+		template<class P>
+		    requires(traits::is_point<P> && !std::same_as<std::remove_cvref_t<P>, Coordinate>)
+		Coordinate& operator=(const P& point)
+		{
+			return assignReprojecting(point);
+		}
+
+	private:
+		/// Assignment adopts the source date. An unanchored local destination also inherits
+		/// the physical origin, expressed in the destination datum.
+		template<class P>
+		    requires(traits::is_point<P>)
+		Coordinate& assignReprojecting(const P& point)
+		{
+			if constexpr (traits::is_local_frame<Frame>)
+			{
+				if (!m_hasOrigin)
+				{
+					using SourceFrame = typename traits::point_traits<P>::reference_frame;
+					using SourceDatum = typename traits::frame_traits<SourceFrame>::datum_type;
+					auto data = point.frameData();
+					if constexpr (traits::is_local_frame<SourceFrame> && !std::same_as<SourceDatum, datum_type>
+					              && traits::is_datum<SourceDatum> && traits::is_datum<datum_type>)
+					{
+						const PositionGeodetic<SourceDatum> origin(data.origin, data.date);
+						data.origin = local_origin_type(origin).point();
+					}
+					setFrameData(std::move(data));
+					if constexpr (traits::is_local_frame<SourceFrame> && requires { point.hasOrigin(); })
+						m_hasOrigin = point.hasOrigin();
+				}
+				else
+					m_frameData.date = point.frameData().date;
+			}
+			else
+				m_frameData = point.frameData();
+
+			project(point);
+			return *this;
+		}
+
+		/// Project into the selected origin and date without overwriting either one.
+		template<traits::is_point P>
+		void project(const P& point)
+		{
+			using SourceFrame = typename traits::point_traits<P>::reference_frame;
+			using FastPath    = traits::convert_fast_path<SourceFrame, Frame>;
+			if constexpr (traits::is_local_frame<Frame> && FastPath::has_shortcut)
+			{
+				if (point.frameData().origin == m_frameData.origin)
+				{
+					const auto [x, y, z] = FastPath::apply(point.point());
+					setPoint(x, y, z);
+					return;
+				}
+			}
+			convert(point, *this);
+		}
+
+		/// ECEF displacements have global axes. For every other frame, check the basis
+		/// and date before interpreting the components, including those of a rigid mount.
+		template<class V>
+		[[nodiscard]] constexpr auto displacementComponents(const V& v) const
+		{
+			if constexpr (!std::same_as<Frame, coordinateFrames::ECEFFrame<datum_type>>)
+				requireSameFrameData(m_frameData, v.frameData(), "Coordinate and displacement frames differ");
+			// The legacy ECEF tuple converts to metres. Its axis accessors retain the stored unit.
+			if constexpr (requires { v.x(); v.y(); v.z(); })
+				return std::tuple(v.x(), v.y(), v.z());
+			else
+				return v.vector();
+		}
+
+		/// The components of `p` expressed in THIS coordinate's frame. For a local frame with a different
+		/// origin, `p` is re-projected into this coordinate's origin first; otherwise its tuple is returned
+		/// as-is. Used by the same-frame `operator+=`/`-=` so anchored-point arithmetic is origin-correct.
+		template<class P>
+		    requires(traits::is_point<P>)
+		[[nodiscard]] Tuple sameFrameComponents(const P& p) const
+		{
+			if constexpr (traits::detail::usesLocalOrigin<Frame>())
+			{
+				// A mount inherits its parent's origin. Project into the left frame
+				// without letting assignment adopt the right point's frame data.
+				if (p.frameData().origin != m_frameData.origin)
+				{
+					Coordinate reprojected;
+					reprojected.setFrameData(m_frameData);
+					reprojected.project(p);
+					return reprojected.point();
+				}
+			}
+			return Tuple(p.point());
+		}
+
+	public:
+
+		//////////////////////////////////////////////////////////////////////////
+		//		POINT INTERFACE
+		//////////////////////////////////////////////////////////////////////////
+
+		[[nodiscard]] constexpr tuple_type      point() const { return m_point; }
+		[[nodiscard]] constexpr frame_data_type frameData() const { return m_frameData; }
+
+		constexpr void setPoint(const tuple_type& point) { m_point = point; }
+		constexpr void setPoint(tuple_type&& point) { m_point = std::move(point); }
+
+		/// Set the point from its individual axis components, converting each into the tuple's stored unit.
+		constexpr void setPoint(axis<0> c0, axis<1> c1, axis<2> c2) { m_point = Tuple(c0.value, c1.value, c2.value); }
+
+		constexpr void setFrameData(const frame_data_type& frameData) { setFrameData(frame_data_type(frameData)); }
+		constexpr void setFrameData(frame_data_type&& frameData)
+		{
+			m_frameData = std::move(frameData);
+			if constexpr (traits::is_local_frame<Frame>)
+				m_hasOrigin = true;
+		}
+
+		//////////////////////////////////////////////////////////////////////////
+		//		ACCESSORS (frame-agnostic)
+		//////////////////////////////////////////////////////////////////////////
+
+		/// Date of observation (relevant only when converting between datums).
+		[[nodiscard]] constexpr years<> date() const { return m_frameData.date; }
+
+		/// Has the local origin been supplied or inherited, including an explicit (0, 0, 0)?
+		[[nodiscard]] constexpr bool hasOrigin() const requires(traits::is_local_frame<Frame>) { return m_hasOrigin; }
+
+		/// The geodetic origin this local (tangent) frame's axes are pinned to.
+		template<class Frame_ = Frame>
+		    requires(traits::is_local_frame<Frame_>)
+		[[nodiscard]] constexpr local_origin_type origin() const { return local_origin_type(m_frameData.origin, m_frameData.date); }
+
+		/// Move the origin while preserving this point's absolute location (round-trips through ECEF). To move
+		/// the origin WITHOUT altering the local components (a moving platform), set the frame data directly.
+		template<class Frame_ = Frame>
+		    requires(traits::is_local_frame<Frame_>)
+		void setOrigin(const local_origin_type& origin)
+		{
+			Coordinate moved(*this, origin, date());
+			m_point = std::move(moved.m_point);
+			m_frameData.origin = origin.point();
+			m_hasOrigin = true;
+		}
+
+		//////////////////////////////////////////////////////////////////////////
+		//		QUERIES / MEASUREMENTS (shared forwarders over the free-function engine)
+		//////////////////////////////////////////////////////////////////////////
+
+		/// True if this is the zero value of its representation.
+		[[nodiscard]] bool isNull() const { return coordinates::isNull(*this); }
+
+		/// Whether another point is the same as this one exactly (zero tolerance).
+		template<traits::is_point P>
+		[[nodiscard]] bool isSame(const P& p) const
+		{ return coordinates::isSame(*this, p, units::length::meters<>{0.0}); }
+
+		/// Whether another point equals this one within a scalar (length) or per-axis point tolerance.
+		template<traits::is_point P, class Tol>
+		[[nodiscard]] bool isSame(const P& p, const Tol& tolerance) const
+		{ return coordinates::isSame(*this, p, tolerance); }
+
+		/// Straight-line (Euclidean) distance from this point to another.
+		template<traits::is_point P>
+		[[nodiscard]] ranges::Euclidean distance(const P& p) const
+		{ return ranges::Euclidean(coordinates::distance(*this, p)); }
+
+		/// Squared straight-line separation, for comparisons without a square root.
+		template<traits::is_point P>
+		[[nodiscard]] auto distanceSquared(const P& p) const
+		{ return coordinates::distanceSquared(*this, p); }
+
+		/// Magnitude of this point as a vector from its origin.
+		[[nodiscard]] ranges::Euclidean magnitude() const
+		{ return ranges::Euclidean(coordinates::magnitude(*this)); }
+
+		/// Dot product with another point (an area).
+		template<traits::is_point P>
+		[[nodiscard]] auto dotProduct(const P& p) const { return coordinates::dotProduct(*this, p); }
+
+		/// Cross product in shared Cartesian axes, or root axes for different frame data.
+		template<traits::is_point P>
+		[[nodiscard]] auto crossProduct(const P& p) const { return coordinates::crossProduct(*this, p); }
+
+		//////////////////////////////////////////////////////////////////////////
+		//		ARITHMETIC (Cartesian frames)
+		//////////////////////////////////////////////////////////////////////////
+
+		/// Move by a displacement in this frame. Local components also require the same origin and date.
+		template<traits::detail::displacement_for<Frame> V>
+		constexpr Coordinate& operator+=(const V& displacement)
+		{
+			const auto [x, y, z] = displacementComponents(displacement);
+			std::get<0>(m_point) += x;
+			std::get<1>(m_point) += y;
+			std::get<2>(m_point) += z;
+			return *this;
+		}
+
+		template<traits::detail::displacement_for<Frame> V>
+		constexpr Coordinate& operator-=(const V& displacement)
+		{
+			const auto [x, y, z] = displacementComponents(displacement);
+			std::get<0>(m_point) -= x;
+			std::get<1>(m_point) -= y;
+			std::get<2>(m_point) -= z;
+			return *this;
+		}
+
+		/// Add another same-frame point's components. For a local (origin-carrying) frame the other point is
+		/// first re-projected into THIS coordinate's origin (so adding a point anchored elsewhere is
+		/// meaningful), then its components are added; for a global frame the components add directly.
+		template<traits::is_point P>
+		    requires(std::same_as<typename traits::point_traits<P>::reference_frame, Frame> && !traits::is_vector<P>)
+		constexpr Coordinate& operator+=(const P& p)
+		{
+			const auto o = sameFrameComponents(p);
+			std::get<0>(m_point) = std::get<0>(m_point) + std::get<0>(o);
+			std::get<1>(m_point) = std::get<1>(m_point) + std::get<1>(o);
+			std::get<2>(m_point) = std::get<2>(m_point) + std::get<2>(o);
+			return *this;
+		}
+
+		/// Subtract another same-frame point's components (re-projected into this origin for a local frame).
+		template<traits::is_point P>
+		    requires(std::same_as<typename traits::point_traits<P>::reference_frame, Frame> && !traits::is_vector<P>)
+		constexpr Coordinate& operator-=(const P& p)
+		{
+			const auto o = sameFrameComponents(p);
+			std::get<0>(m_point) = std::get<0>(m_point) - std::get<0>(o);
+			std::get<1>(m_point) = std::get<1>(m_point) - std::get<1>(o);
+			std::get<2>(m_point) = std::get<2>(m_point) - std::get<2>(o);
+			return *this;
+		}
+
+		/// Scale each component.
+		constexpr Coordinate& operator*=(units::dimensionless<> factor)
+		{
+			std::get<0>(m_point) = std::get<0>(m_point) * factor;
+			std::get<1>(m_point) = std::get<1>(m_point) * factor;
+			std::get<2>(m_point) = std::get<2>(m_point) * factor;
+			return *this;
+		}
+
+		/// Divide each component.
+		constexpr Coordinate& operator/=(units::dimensionless<> divisor)
+		{
+			std::get<0>(m_point) = std::get<0>(m_point) / divisor;
+			std::get<1>(m_point) = std::get<1>(m_point) / divisor;
+			std::get<2>(m_point) = std::get<2>(m_point) / divisor;
+			return *this;
+		}
+
+		/// Stream as `(c0, c1, c2)`, appending ` @ (lat, lon, alt)` for a local (origin-carrying) frame.
+		friend std::ostream& operator<<(std::ostream& os, const Coordinate& c)
+		{
+			os << "(" << std::get<0>(c.m_point) << ", " << std::get<1>(c.m_point) << ", " << std::get<2>(c.m_point) << ")";
+			if constexpr (traits::is_local_frame<Frame>)
+				os << " @ (" << std::get<0>(c.m_frameData.origin) << ", " << std::get<1>(c.m_frameData.origin) << ", "
+				   << std::get<2>(c.m_frameData.origin) << ")";
+			return os;
+		}
+
+	private:
+		Tuple           m_point;        ///< the frame's tuple value (the storage, uniform across frames)
+		frame_data_type m_frameData;    ///< ancillary frame data (origin, orientation, date)
+
+		// (0 deg, 0 deg, 0 m) is a valid anchor. Only local positions need this bit of state.
+		struct NoOrigin {};
+#if __has_cpp_attribute(msvc::no_unique_address)
+		[[msvc::no_unique_address]]
+#else
+		[[no_unique_address]]
+#endif
+		std::conditional_t<traits::is_local_frame<Frame>, bool, NoOrigin> m_hasOrigin{};
+	};
+}    // namespace coordinates
+
+#endif    // coordinate_h

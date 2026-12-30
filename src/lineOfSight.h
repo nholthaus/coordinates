@@ -14,30 +14,83 @@
 //--------------------------------------------------------------------------------------------------
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
-#include <future>
 #include <limits>
 #include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "algorithm.h"
+#include "coordinates_fwd.h"
+#include "dted.h"
 #include "positionECEF.h"
 #include "positionGeodetic.h"
+#include "ray.h"
 #include "topography.h"
 
 inline namespace coordinates
 {
+	namespace terrainDetail
+	{
+		// The marcher consumes ECEF components directly. A local or inertial direction needs
+		// its own transformation first, even when its origin can convert to the target datum.
+		template<class Frame, class Datum>
+		concept WorldRay = std::same_as<Frame, ECEFFrame<typename Frame::datum_type>> &&
+		                   std::same_as<ecef_horizontal_datum_t<typename Frame::datum_type>, ecef_horizontal_datum_t<Datum>>;
+
+		/**
+		 * @brief Resolve an ECEF direction into the observer's local azimuth and elevation.
+		 *
+		 * Rotates the direction into the observer's ENU frame and takes azimuth = atan2(east, north)
+		 * (0=North, 90=East) and elevation = atan2(up, hypot(east, north)) (0=level, +90=up).
+		 *
+		 * @param[in] directionECEF the direction in ECEF meters (magnitude irrelevant).
+		 * @return the (azimuth, elevation) look-angle at the observer.
+		 */
+		template<class T, class Datum>
+		[[nodiscard]] std::pair<degrees<T>, degrees<T>> lookAngles(const PositionGeodetic<Datum>& observer,
+		                                                        const CartesianTuple& directionECEF)
+		{
+			const FrameData axes(observer.point(), observer.date());
+			const auto [east, north, up] = ENUFrame<Datum>::rotateFromECEF(directionECEF, axes);
+			// Keep the signed bearing and resolve elevation even for nearly vertical rays.
+			const degrees<T> azimuth   = radians<T>(std::atan2(east.raw(), north.raw()));
+			const degrees<T> elevation = radians<T>(std::atan2(up.raw(), std::hypot(east.raw(), north.raw())));
+			return {azimuth, elevation};
+		}
+	}
+
+	/// Effective radius divided by the datum's semimajor axis, for a single point-to-point profile.
+	using EarthRadiusFactor = units::kind<"earth_radius_factor", units::dimensionless<>>;
+
+	/// A sampled ray in local geodetic angles. An empty range means no hit through the search limit.
+	struct TerrainMaskSample
+	{
+		angles::Azimuth azimuth;
+		angles::Elevation elevation;
+		TerrainResult<std::optional<ranges::Euclidean>> range;
+	};
+
+	/// First decisive test along a sightline. A missing terrain sample is a TerrainError.
+	enum class Visibility { Clear, OutsideFieldOfView, BlockedByEllipsoid, BlockedByTerrain };
+
+	/// A terrain obstruction is the first sampled crossing after refinement. Its slant range is
+	/// the ECEF chord, available when both endpoint heights can be expressed on the ellipsoid.
+	template<class Datum>
+	struct Sightline
+	{
+		Visibility status;
+		std::optional<PositionGeodetic<Datum>> obstruction{};
+		std::optional<ranges::Euclidean>       slantRange{};
+	};
+
 	/**
 	 * @brief Options controlling terrain LOS and viewshed generation.
 	 */
@@ -48,32 +101,23 @@ inline namespace coordinates
 		/// Initial step used to bracket a terrain intersection along the ray.
 		meters<double> initialBracketStep = meters{100.0};
 
-		/// Growth factor for bracketing steps (must be > 1).
+		/// Growth factor for bracketing steps. Set to 1 to keep the spacing from expanding past narrow ridges.
 		double bracketGrowth = 1.35;
 
 		/// Number of binary-refinement iterations once a bracket is found.
 		std::size_t refineIterations = 24;
 
-		/// 0 = auto (hardware_concurrency)
+		/// Maximum participants including the caller. Zero uses hardware concurrency.
 		std::size_t threadCount = 0;
 
-		/// Apply ellipsoid blocking as an early-out before any terrain work.
+		/// Use a curved height profile and stop at the reference ellipsoid.
 		bool useEarthCurvature = true;
 
-		/// When true, do the cheap ellipsoid test first.
+		/// Report an ellipsoid obstruction before sampling terrain. Otherwise a terrain hit takes priority.
 		bool preferFastEarlyOut = true;
 
 		/// Tint strength for overlay images (0..1). Typical: 0.35
 		double overlayTint = 0.35;
-	};
-
-	/**
-	 * @brief Result of a terrain ray intersection.
-	 */
-	template<typename T>
-	struct TerrainIntersection
-	{
-		LLA dummy;    // never used (work around older tooling)
 	};
 
 	/**
@@ -83,9 +127,27 @@ inline namespace coordinates
 	 * @tparam TopographyModel Topography provider (defaults to topography::DTED)
 	 * @tparam T Numeric type (defaults to double)
 	 */
-	template<class Datum, class TopographyModel = DTED, typename T = double>
+	template<class Datum, class TopographyModel = topography::DTED, typename T = double>
 	class LineOfSight
 	{
+		static constexpr bool selected = requires(const TopographyModel& model, angles::Latitude lat, angles::Longitude lon)
+		{
+			requires is_terrain_sample<decltype(model.elevation(lat, lon))>;
+		};
+
+		using Vertical = typename Datum::vertical_datum;
+		using GroundReference = typename decltype([] {
+			if constexpr (selected)
+				return std::type_identity<typename TopographyModel::elevation_type::vertical_reference>{};
+			else if constexpr (requires { typename TopographyModel::reference_geoid; })
+			{
+				using Geoid = typename TopographyModel::reference_geoid;
+				return std::type_identity<std::conditional_t<std::same_as<Geoid, geoids::NULL_GEOID>, Vertical, Geoid>>{};
+			}
+			else
+				return std::type_identity<Vertical>{};    // Legacy models provide heights in the observer's reference.
+		}())::type;
+
 	public:
 		//----------------------------------
 		//  TYPES
@@ -96,10 +158,10 @@ inline namespace coordinates
 		 */
 		struct TerrainHit
 		{
-			PositionGeodetic<Datum> hit;          ///< Hit point in geodetic (height interpreted as MSL)
-			meters<T>               range;        ///< Along-ray range to the hit point (horizontal surface distance)
-			meters<T>               rayHeight;    ///< Ray height (MSL) at intersection
-			meters<T>               ground;       ///< Terrain height (MSL) at intersection
+			PositionGeodetic<Datum> hit;          ///< Hit point in the observer's geodetic datum
+			meters<T>               range;        ///< Surface distance to the hit point (not slant range)
+			meters<T>               rayHeight;    ///< Ray height in the terrain reference at intersection
+			meters<T>               ground;       ///< Ground height in the terrain reference at intersection
 		};
 
 		//----------------------------------
@@ -110,14 +172,29 @@ inline namespace coordinates
 		 * @brief Construct a LOS engine with an observer position.
 		 *
 		 * @tparam Point Point type satisfying point traits and convertible to PositionGeodetic<Datum>
-		 * @param[in] observer Observer position (height interpreted as MSL)
+		 * @param[in] observer Observer position in its declared datum
 		 * @param[in] options  Sampling and map options
 		 */
 		template<class Point>
 		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
 		explicit LineOfSight(const Point& observer, const LineOfSightOptions& options = {})
-		    : m_observerGeodetic(PositionGeodetic<Datum>(observer))
+		    requires (!selected)
+		    : m_observerGeodetic(terrainDetail::valueOrThrow(position_(observer)))
 		    , m_opt(options)
+		{
+		}
+
+		/// Use a selected dataset. Convert ellipsoidal heights to the dataset's geoid for the march.
+		template<class Point>
+		    requires(selected && traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>> &&
+		             std::same_as<typename TopographyModel::elevation_type::height_type, heights::Orthometric> &&
+		             std::same_as<typename TopographyModel::elevation_type::horizontal_datum, ecef_horizontal_datum_t<Datum>> &&
+		             (is_ellipsoid<typename Datum::vertical_datum> ||
+		              std::same_as<typename TopographyModel::elevation_type::vertical_reference, typename Datum::vertical_datum>))
+		LineOfSight(const Point& observer, TopographyModel terrain, const LineOfSightOptions& options = {})
+		    : m_observerGeodetic(terrainDetail::valueOrThrow(position_(observer)))
+		    , m_opt(options)
+		    , m_terrain(std::move(terrain))
 		{
 		}
 
@@ -129,12 +206,12 @@ inline namespace coordinates
 		 * @brief Set the observer position.
 		 *
 		 * @tparam Point Point type satisfying point traits and convertible to PositionGeodetic<Datum>
-		 * @param[in] observer Observer position (height interpreted as MSL)
+		 * @param[in] observer Observer position in its declared datum
 		 */
 		template<class Point>
 		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
 		void setObserver(const Point& observer)
-		{ m_observerGeodetic = PositionGeodetic<Datum>(observer); }
+		{ m_observerGeodetic = terrainDetail::valueOrThrow(position_(observer)); }
 
 		/**
 		 * @brief Set options controlling LOS and map generation.
@@ -154,15 +231,13 @@ inline namespace coordinates
 		[[nodiscard]] const PositionGeodetic<Datum>& observer() const noexcept { return m_observerGeodetic; }
 
 		/**
-		 * @brief Observer AGL (derived) at the observer location.
+		 * @brief Observer height above ground level (derived) at the observer location.
+		 * @details Subtract ground in the source's reference. Matching heights need no geoid table.
 		 */
 		[[nodiscard]] meters<T> observerAGL() const
 		{
-			const auto ground = TopographyModel::orthometricHeight(m_observerGeodetic.latitude(), m_observerGeodetic.longitude());
-			const auto lat    = degrees<T>{m_observerGeodetic.latitude().value()};
-			const auto lon    = degrees<T>{m_observerGeodetic.longitude().value()};
-			const auto h      = m_observerGeodetic.altitude().to<meters<T>>();
-			return toOrthometricMSL_(lat, lon, h) - ground;
+			const auto ground = terrainDetail::valueOrThrow(observerGround_());
+			return terrainDetail::valueOrThrow(terrainHeight_(m_observerGeodetic)) - ground;
 		}
 
 		//----------------------------------
@@ -177,9 +252,14 @@ inline namespace coordinates
 		 * @return True if unobstructed by the ellipsoid; false if blocked.
 		 */
 		template<class Point>
-		    requires(traits::is_point<Point> && traits::is_convertible_point<LLA, Point>)
+		    requires(traits::is_point<Point> && traits::is_convertible_point<PositionGeodetic<Datum>, Point>)
 		[[nodiscard]] bool lineOfSightEllipsoid(const Point& target) const
-		{ return coordinates::isLineOfSight<Datum>(m_observerGeodetic, target); }
+		{
+			if constexpr (!terrainDetail::hasCorrection<Vertical>)
+				throw TerrainException(TerrainError::ConversionUnavailable);
+			else
+				return coordinates::isLineOfSight(PositionECEF<Datum>(m_observerGeodetic), PositionECEF<Datum>(target));
+		}
 
 		//----------------------------------
 		//  FLAVOR 2: TERRAIN LOS (RAY/INTERSECTION)
@@ -188,11 +268,10 @@ inline namespace coordinates
 		/**
 		 * @brief Terrain-aware line-of-sight from observer to target.
 		 *
-		 * This does NOT do range-bin stepping. Instead it casts the observer->target line
-		 * as an infinite ray and checks whether the ray intersects terrain before reaching
-		 * the target.
+		 * Samples the ray up to the target or the configured range, whichever comes first.
+		 * A narrow obstruction between samples can be missed.
 		 *
-		 * Target altitude is interpreted as MSL.
+		 * The target's altitude uses its declared datum.
 		 *
 		 * @tparam Point Target point type convertible to PositionGeodetic<Datum>
 		 * @param[in] target Target position
@@ -201,52 +280,121 @@ inline namespace coordinates
 		template<class Point>
 		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
 		[[nodiscard]] bool lineOfSightTerrain(const Point& target) const
+		{ return terrainDetail::valueOrThrow(tryLineOfSightTerrain(target)); }
+
+		/// A successful result contains the visibility decision. Missing samples leave it unresolved.
+		template<class Point>
+		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
+		[[nodiscard]] TerrainResult<bool> tryLineOfSightTerrain(const Point& target) const
 		{
-			const PositionGeodetic<Datum> tgt(target);
-
-			// Optional cheap early-out: if the ellipsoid blocks it, terrain can't help.
-			if (m_opt.useEarthCurvature && m_opt.preferFastEarlyOut)
-			{
-				const PositionECEF<Datum> e0(m_observerGeodetic);
-				const PositionECEF<Datum> e1(tgt);
-				if (!coordinates::isLineOfSight<Datum>(e0, e1))
-					return false;
-			}
-
-			const auto r = rangeTo_(tgt);
-			if (r <= meters<T>{0})
-				return true;
-
-			const auto targetAER = PositionAER<Datum>(tgt, m_observerGeodetic);
-			const auto azi       = targetAER.azimuth();
-			const auto el        = targetAER.elevation();
-
-			auto hit = terrainIntersection(azi, el);
-			if (!hit.has_value())
-				return true;
-
-			// If the first terrain hit is beyond the target, then terrain does not block the LOS.
-			// if (hit->surfaceRange >= r)
-			// 	return true;
-			// If the first terrain intersection is strictly before the target, it's blocked.
-			const T eps = static_cast<T>(0.25);    // 25 cm
-			return (hit->range.value() >= r.value() - eps);
+			const auto result = trace_(target, nullptr);
+			if (!result)
+				return std::unexpected(result.error());
+			return *result == Visibility::Clear;
 		}
 
+		/// Explain a sightline without repeating the terrain search.
+		template<class Point>
+		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
+		[[nodiscard]] TerrainResult<Sightline<Datum>> visibility(const Point& target) const
+		{ return visibility(target, EarthRadiusFactor{1}); }
+
+		/// Approximate constant refraction on this profile only. Unity selects the geometric query.
+		/// The reported range is still the physical ECEF chord to the obstruction.
+		template<class Point>
+		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
+		[[nodiscard]] TerrainResult<Sightline<Datum>> visibility(const Point& target, std::same_as<EarthRadiusFactor> auto factor) const
+		{
+			if (!(factor.raw() > 0 && std::isfinite(factor.raw())))
+				throw std::invalid_argument("Effective Earth radius factor must be finite and positive");
+			if (factor.raw() != 1 && !m_opt.useEarthCurvature)
+				throw std::invalid_argument("Refraction requires Earth curvature");
+
+			Sightline<Datum> result{};
+			const auto status = trace_(target, &result, factor);
+			if (!status)
+				return std::unexpected(status.error());
+			result.status = *status;
+			return result;
+		}
+
+	private:
+		template<class Point>
+		[[nodiscard]] TerrainResult<Visibility> trace_(const Point& target, Sightline<Datum>* details,
+		                                               EarthRadiusFactor factor = EarthRadiusFactor{1}) const
+		{
+			const auto converted = position_(target);
+			if (!converted)
+				return std::unexpected(converted.error());
+			const auto& tgt = *converted;
+
+			// The physical ECEF chord is only a valid limb test for an unrefracted sightline.
+			const bool refracted = factor.raw() != 1;
+			bool blockedByLimb = false;
+			if (!refracted && m_opt.useEarthCurvature)
+			{
+				if constexpr (!terrainDetail::hasCorrection<Vertical>)
+					return std::unexpected(TerrainError::ConversionUnavailable);
+				else
+					blockedByLimb = !lineOfSightEllipsoid(tgt);
+				if (blockedByLimb && m_opt.preferFastEarlyOut)
+					return Visibility::BlockedByEllipsoid;
+			}
+
+			const auto path = coordinates::geodesicInverse(m_observerGeodetic, tgt);
+			const auto r    = path.distance().template to<meters<T>>();
+			// A vertical sightline has no intervening surface track to sample.
+			if (r <= meters<T>{0})
+				return blockedByLimb ? Visibility::BlockedByEllipsoid : Visibility::Clear;
+
+			// Aim through the target using the very same height model as the terrain samples.
+			// A chord elevation from ECEF would include curvature even in flat mode.
+			const auto observer = profileHeight_(m_observerGeodetic);
+			const auto destination = profileHeight_(tgt);
+			if (!observer || !destination)
+				return std::unexpected(observer ? destination.error() : observer.error());
+			const auto rise = curvatureRise_(r, factor);
+			if (refracted)
+			{
+				// The parabolic profile crosses the limb when the endpoint horizons do not meet:
+				// D > sqrt(2 k a h0) + sqrt(2 k a h1). Test this independently of sample spacing.
+				const auto h0 = observer->raw(), h1 = destination->raw();
+				if (!std::isfinite(h0) || !std::isfinite(h1))
+					return std::unexpected(TerrainError::InvalidLocation);
+				blockedByLimb = h0 < 0 || h1 < 0 || rise.raw() > h0 + h1 + 2 * std::sqrt(h0 * h1);
+				if (blockedByLimb && m_opt.preferFastEarlyOut)
+					return Visibility::BlockedByEllipsoid;
+			}
+
+			const auto azi   = path.initialBearing().template to<degrees<T>>();
+			const auto dh    = *destination - *observer;
+			const T    slope = (dh - rise).value() / r.value();
+			const auto result = terrainAlongPath_(azi, slope, r, *observer, &tgt, factor);
+			if (!result)
+				return std::unexpected(result.error());
+			const auto& hit = *result;
+			// Allow 25 cm for refinement of a target sitting on the ground.
+			if (hit && hit->range.value() < r.value() - static_cast<T>(0.25))
+			{
+				if (details)
+				{
+					details->obstruction = hit->hit;
+					if constexpr (terrainDetail::hasCorrection<Vertical>)
+						details->slantRange = m_observerGeodetic.slantRangeTo(hit->hit);
+				}
+				return Visibility::BlockedByTerrain;
+			}
+			if (blockedByLimb)
+				return Visibility::BlockedByEllipsoid;
+			if (r > m_opt.maxRange)
+				return std::unexpected(TerrainError::RangeLimit);
+			return Visibility::Clear;
+		}
+
+	public:
 		//----------------------------------
 		//  FLAVOR 3: TERRAIN INTERSECTION (RAY CAST)
 		//----------------------------------
-
-		/**
-		 * @brief Intersect an infinite ray with the terrain, returning the first hit.
-		 *
-		 * The direction vector is ENU (east,north,up) in meters; only its direction matters.
-		 * The returned range is the along-surface distance used in geodesicDirect.
-		 *
-		 * @param[in] enuDirectionMeters Direction in ENU meters (east,north,up)
-		 * @param[in] maxRange           Max range to search along the ray
-		 * @return Hit record if found; std::nullopt otherwise.
-		 */
 
 		/**
 		 * @brief Intersect an infinite ray with the terrain, returning the first hit.
@@ -256,32 +404,80 @@ inline namespace coordinates
 		 * Elevation is above the local horizon (0=level, +90=straight up).
 		 *
 		 * The returned range is the along-surface distance used in geodesicDirect.
+		 * A vertical ray hits at zero surface range if the ground lies ahead of the observer.
 		 *
 		 * @param[in] azimuth   Azimuth (0=North, 90=East)
 		 * @param[in] elevation Elevation above local horizon
 		 * @return Hit record if found; std::nullopt otherwise.
 		 */
 		[[nodiscard]] std::optional<TerrainHit> terrainIntersection(const degrees<T> azimuth, const degrees<T> elevation) const
-		{ return terrainIntersectionAngles_(azimuth, elevation); }
+		{ return terrainIntersection(azimuth, elevation, m_opt.maxRange); }
 
 		/**
 		 * @brief Intersect an infinite ray with the terrain up to a caller-specified maximum range.
 		 *
-		 * This overload is used internally for observer->target tests (maxRange = target range).
+		 * Sampling stops at the first applicable limit, including an ellipsoid intersection.
 		 *
 		 * @param[in] azimuth   Azimuth (0=North, 90=East)
 		 * @param[in] elevation Elevation above local horizon
-		 * @param[in] maxRange  Maximum along-surface range to search
+		 * @param[in] maxRange  Inclusive surface distance limit, also bounded by the configured maximum
 		 * @return Hit record if found; std::nullopt otherwise.
 		 */
 		[[nodiscard]] std::optional<TerrainHit> terrainIntersection(const degrees<T> azimuth, const degrees<T> elevation, const meters<T> maxRange) const
+		{ return terrainDetail::valueOrThrow(tryTerrainIntersection(azimuth, elevation, maxRange)); }
+
+		/// Distinguish a hit, a completed search with no hit, and an incomplete search.
+		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> tryTerrainIntersection(degrees<T> azimuth, degrees<T> elevation) const
+		{ return tryTerrainIntersection(azimuth, elevation, m_opt.maxRange); }
+
+		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> tryTerrainIntersection(degrees<T> azimuth, degrees<T> elevation, meters<T> maxRange) const
 		{
-			auto hit = terrainIntersectionAngles_(azimuth, elevation);
-			if (!hit.has_value())
-				return std::nullopt;
-			if (hit->surfaceRange > maxRange)
-				return std::nullopt;
-			return hit;
+			const auto observer = profileHeight_(m_observerGeodetic);
+			if (!observer)
+				return std::unexpected(observer.error());
+
+			// Allow for roundoff when an ECEF direction is rotated back into the local axes.
+			if (std::abs(std::abs(elevation.raw()) - 90) <= 4 * std::numeric_limits<T>::epsilon() * 90)
+				return verticalIntersection_(elevation, maxRange, *observer);
+
+			std::optional<meters<T>> cap;
+			if (m_opt.useEarthCurvature)
+			{
+				if constexpr (!terrainDetail::hasCorrection<Vertical>)
+					return std::unexpected(TerrainError::ConversionUnavailable);
+				else
+					cap = ellipsoidCapRange_(azimuth, elevation);
+			}
+			return terrainAlongPath_(azimuth, tan(elevation), cap ? min(maxRange, *cap) : maxRange, *observer);
+		}
+
+		/**
+		 * @brief Intersect a geometric ray with the terrain, returning the first hit.
+		 *
+		 * A ray carries BOTH its origin and its direction, so it is a complete query: the march starts at the
+		 * ray's OWN origin (not this engine's observer) and proceeds along its direction. The origin's geodetic
+		 * position becomes the marcher's observer for this call, so the result is always consistent with the ray
+		 * regardless of how this engine was constructed. Build the ray from a sensor `Pose` (`Ray::fromPose`) or
+		 * an az/el look-angle at a site (`Ray::fromAzimuthElevation`).
+		 *
+		 * @tparam RayFrame the ECEF frame of this engine's horizontal datum.
+		 * @param[in] ray the geometric ray to march, origin and direction both honored.
+		 * @return Hit record if found; std::nullopt otherwise.
+		 */
+		template<terrainDetail::WorldRay<Datum> RayFrame>
+		[[nodiscard]] std::optional<TerrainHit> terrainIntersection(const Ray<RayFrame>& ray) const
+		{ return terrainDetail::valueOrThrow(tryTerrainIntersection(ray)); }
+
+		template<terrainDetail::WorldRay<Datum> RayFrame>
+		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> tryTerrainIntersection(const Ray<RayFrame>& ray) const
+		{
+			auto atOrigin = *this;
+			const auto origin = position_(PositionECEF<Datum>(ray.origin()));
+			if (!origin)
+				return std::unexpected(origin.error());
+			atOrigin.m_observerGeodetic = *origin;
+			const auto [azimuth, elevation] = terrainDetail::lookAngles<T>(atOrigin.observer(), ray.direction().components());
+			return atOrigin.tryTerrainIntersection(azimuth, elevation);
 		}    //----------------------------------
 		//  VIEWSHED OVERLAY IMAGE
 		//----------------------------------
@@ -293,22 +489,24 @@ inline namespace coordinates
 		 * and each pixel is tinted:
 		 *  - greenish if that ground pixel is visible from the observer
 		 *  - reddish if blocked
+		 *  - grayscale if the elevation or visibility decision is unavailable
 		 *
 		 * This uses a single terrain-intersection test per pixel (no range-bin stepping).
 		 *
-		 * @param[in] tile       Tile to render
-		 * @param[in] resolution Pixel angular resolution (use tile->metadata().latitudeResolution() for native)
+		 * @param[in] tile       Keep the tile valid while reading its grid and hillshade.
+		 *                       Terrain queries can evict a borrowed tile after those reads.
+		 * @param[in] resolution Pixel angular resolution. Zero uses the native spacing on each axis.
 		 * @param[in] filename   Output filename (.ppm recommended)
 		 */
 		void saveViewshedOverlayPPM(const AbstractTile* tile, degrees<> resolution, const std::string& filename) const
 		{
 			if (tile == nullptr)
 				throw std::invalid_argument("LineOfSight::saveViewshedOverlayPPM: tile is null");
-			if (resolution == 0_deg)
-				resolution = tile->metadata().latitudeResolution();
 			if (!(m_opt.overlayTint >= 0.0 && m_opt.overlayTint <= 1.0))
 				throw std::invalid_argument("LineOfSight::saveViewshedOverlayPPM: overlayTint must be in [0,1]");
 
+			// Finish reading the base tile before visibility queries can change the cache.
+			const algorithmDetail::TerrainGrid grid(tile->metadata(), resolution);
 			const auto shade = coordinates::topography::hillshade(tile, resolution);
 			if (shade.empty() || shade.front().empty())
 				throw std::runtime_error("LineOfSight::saveViewshedOverlayPPM: hillshade returned empty image");
@@ -316,26 +514,20 @@ inline namespace coordinates
 			const std::size_t height = shade.size();
 			const std::size_t width  = shade.front().size();
 
-			// Precompute per-row latitude; lon changes per column.
-			const auto latNE = tile->metadata().northeastLatitude();
-			const auto lonSW = tile->metadata().southwestLongitude();
-
 			std::vector<std::uint8_t> rgb;
 			rgb.resize(width * height * 3);
 
-			const std::size_t threads = (m_opt.threadCount == 0) ? std::max<std::size_t>(1, std::thread::hardware_concurrency()) : m_opt.threadCount;
-
-			auto rowTask = [this, tile, resolution, width, height, latNE, lonSW, &shade, &rgb](std::size_t row)
+			auto rowTask = [this, width, &grid, &shade, &rgb](std::size_t row)
 			{
-				const degrees<> lat = latNE - resolution * static_cast<int>(row);
+				const auto lat = grid.latitude(static_cast<int>(row));
 				for (std::size_t col = 0; col < width; ++col)
 				{
-					const degrees<> lon = lonSW + resolution * static_cast<int>(col);
-					const auto      gnd = TopographyModel::orthometricHeight(lat, lon);
-
-					// Target is the ground pixel (MSL).
-					const LLA  tgt(lat, lon, gnd);
-					const bool visible = lineOfSightTerrain(tgt);
+					const auto lon = grid.longitude(static_cast<int>(col));
+					auto gnd = groundAt_(lat, lon);
+					if (gnd)
+						gnd = terrainDetail::convertHeight<GroundReference, Vertical>(lat, lon, *gnd);
+					const auto visible = gnd ? tryLineOfSightTerrain(PositionGeodetic<Datum>(lat, lon, *gnd))
+					                         : TerrainResult<bool>(std::unexpected(gnd.error()));
 
 					const std::uint8_t gray = shade[row][col];
 
@@ -345,13 +537,14 @@ inline namespace coordinates
 					std::uint8_t g = gray;
 					std::uint8_t b = gray;
 
-					if (visible)
+					// Leave incomplete paths in the original grayscale.
+					if (visible && *visible)
 					{
 						// greenish: lift green, slightly suppress red
 						g = static_cast<std::uint8_t>(std::clamp(gray + t * (255.0 - gray), 0.0, 255.0));
 						r = static_cast<std::uint8_t>(std::clamp(gray * (1.0 - 0.5 * t), 0.0, 255.0));
 					}
-					else
+					else if (visible)
 					{
 						// reddish: lift red, slightly suppress green
 						r = static_cast<std::uint8_t>(std::clamp(gray + t * (255.0 - gray), 0.0, 255.0));
@@ -365,75 +558,24 @@ inline namespace coordinates
 				}
 			};
 
-			// Simple static partitioning by row.
-			std::vector<std::future<void>> jobs;
-			jobs.reserve(height);
+			// Visibility work varies by row. Distribute chunks dynamically.
+			algorithmDetail::parallelRows(height, rowTask, 1, m_opt.threadCount);
 
-			if (threads <= 1)
+			// Mark the nearest post in blue only when the observer lies on this tile.
+			const auto lat = m_observerGeodetic.latitude().template to<degrees<>>();
+			auto lon = m_observerGeodetic.longitude().template to<degrees<>>();
+			if (lon == 180_deg && grid.west == -180_deg)
+				lon = -180_deg;
+			else if (lon == -180_deg && grid.east == 180_deg)
+				lon = 180_deg;
+			if (lat >= grid.south && lat <= grid.north && lon >= grid.west && lon <= grid.east)
 			{
-				for (std::size_t row = 0; row < height; ++row)
-					rowTask(row);
-			}
-			else
-			{
-				std::atomic<std::size_t> nextRow{0};
-				auto                     worker = [&]()
-				{
-					for (;;)
-					{
-						const std::size_t row = nextRow.fetch_add(1);
-						if (row >= height)
-							return;
-						rowTask(row);
-					}
-				};
-
-				for (std::size_t i = 0; i < threads; ++i)
-					jobs.emplace_back(std::async(std::launch::async, worker));
-				for (auto& j : jobs)
-					j.get();
-			}
-
-			// Mark the observer location for visual sanity: solid blue crosshair.
-			{
-				const auto obsLat = m_observerGeodetic.latitude();
-				const auto obsLon = m_observerGeodetic.longitude();
-
-				// Compute nearest pixel index in the rendered grid.
-				const auto dRow = static_cast<long long>(std::llround(((latNE - obsLat) / resolution).to<double>()));
-				const auto dCol = static_cast<long long>(std::llround(((obsLon - lonSW) / resolution).to<double>()));
-
-				const auto clampLL = [](long long v, long long lo, long long hi) -> long long
-				{
-					return (v < lo) ? lo : (v > hi) ? hi : v;
-				};
-
-				const long long row0 = clampLL(dRow, 0, static_cast<long long>(height) - 1);
-				const long long col0 = clampLL(dCol, 0, static_cast<long long>(width) - 1);
-
-				// 5-pixel cross centered at (row0,col0)
-				for (long long dr = 0; dr <= 0; ++dr)
-				{
-					const long long rr = row0 + dr;
-					if (rr < 0 || rr >= static_cast<long long>(height))
-						continue;
-
-					const std::size_t idx = (static_cast<std::size_t>(rr) * width + static_cast<std::size_t>(col0)) * 3;
-					rgb[idx + 0]          = 0;
-					rgb[idx + 1]          = 0;
-					rgb[idx + 2]          = 255;
-				}
-				for (long long dc = 0; dc <= 0; ++dc)
-				{
-					const long long cc = col0 + dc;
-					if (cc < 0 || cc >= static_cast<long long>(width))
-						continue;
-
-					const std::size_t idx = (static_cast<std::size_t>(row0) * width + static_cast<std::size_t>(cc)) * 3;
-					rgb[idx + 0]          = 0;
-					rgb[idx + 1]          = 0;
-					rgb[idx + 2]          = 255;
-				}
+				const auto row = static_cast<std::size_t>(std::llround(((grid.north - lat) / grid.dy).value()));
+				const auto col = static_cast<std::size_t>(std::llround(((lon - grid.west) / grid.dx).value()));
+				const auto idx = (std::min(row, height - 1) * width + std::min(col, width - 1)) * 3;
+				rgb[idx]     = 0;
+				rgb[idx + 1] = 0;
+				rgb[idx + 2] = 255;
 			}
 
 			writePPM_(filename, width, height, rgb);
@@ -443,89 +585,133 @@ inline namespace coordinates
 		PositionGeodetic<Datum> m_observerGeodetic;
 		LineOfSightOptions      m_opt;
 
+		// Static topographies need no instance. A selected dataset follows the observer and all rays.
+		struct StaticModel {};
+#if __has_cpp_attribute(msvc::no_unique_address)
+		[[msvc::no_unique_address]]
+#else
+		[[no_unique_address]]
+#endif
+		std::conditional_t<selected, TopographyModel, StaticModel> m_terrain;
+
+		[[nodiscard]] TerrainResult<meters<T>> observerGround_() const
+		{
+			return groundAt_(m_observerGeodetic.latitude().template to<degrees<T>>(),
+			                 m_observerGeodetic.longitude().template to<degrees<T>>());
+		}
+
+		[[nodiscard]] TerrainResult<meters<T>> groundAt_(degrees<T> lat, degrees<T> lon) const
+		{
+			if constexpr (selected)
+			{
+				const auto sample = m_terrain.elevation(lat, lon);
+				if (!sample)
+					return std::unexpected(sample.error());
+				return groundMeters(sample->height);
+			}
+			else
+			{
+				try
+				{
+					const auto height = groundMeters(TopographyModel::orthometricHeight(lat, lon));
+					if (!std::isfinite(height.value()))
+						return std::unexpected(TerrainError::ReadFailure);
+					return height;
+				}
+				catch (const TerrainException& error)
+				{
+					return std::unexpected(error.error());
+				}
+			}
+		}
+
+		/**
+		 * @brief Normalize a topography model's ground height to plain meters.
+		 *
+		 * A conforming `TopographyModel::orthometricHeight` may return either a height KIND (e.g.
+		 * `heights::Orthometric`, which the production DTED model returns) or a plain length quantity (as a
+		 * lightweight test/synthetic model may). A kind unwraps via `to<meters>`; a plain quantity is already a
+		 * length. This yields `meters<T>` from either so the marcher stays model-agnostic.
+		 *
+		 * @param[in] groundHeight the ground height as returned by the topography model.
+		 * @return the ground height as plain meters.
+		 */
+		template<class Height>
+		[[nodiscard]] static meters<T> groundMeters(const Height& groundHeight)
+		{
+			if constexpr (units::traits::is_kind_v<Height>)
+				return groundHeight.template to<units::length::meters<>>();
+			else
+				return units::length::meters<T>(groundHeight);
+		}
+
 		//----------------------------------
 		//  INTERNAL HELPERS
 		//----------------------------------
 
-		/**
-		 * @brief Convert a height in the current Datum's vertical datum to ellipsoidal height.
-		 *
-		 * @param[in] lat Latitude
-		 * @param[in] lon Longitude
-		 * @param[in] h   Height in Datum's vertical datum
-		 * @return Ellipsoidal height (meters)
-		 */
-		[[nodiscard]] meters<T> toEllipsoidHeight_(const degrees<T> lat, const degrees<T> lon, const meters<T> h) const
+		/// A matching geodetic reference needs no correction table. Other frames use the point graph.
+		template<class Point>
+		[[nodiscard]] static TerrainResult<PositionGeodetic<Datum>> position_(const Point& point)
 		{
-			using vdatum = typename traits::datum_traits<Datum>::vertical_datum;
-			return coordinates::convertToEllipsoidHeight<vdatum>(lat, lon, h);
+			using SourceFrame = typename traits::point_traits<Point>::reference_frame;
+			using SourceDatum = typename traits::frame_traits<SourceFrame>::datum_type;
+			if constexpr (std::same_as<SourceFrame, coordinateFrames::Geodetic3DFrame<Datum>>)
+				return PositionGeodetic<Datum>(point);
+			else if constexpr (!terrainDetail::hasCorrection<Vertical>)
+				return std::unexpected(TerrainError::ConversionUnavailable);
+			else if constexpr (traits::is_datum<SourceDatum>)
+			{
+				if constexpr (!terrainDetail::hasCorrection<typename SourceDatum::vertical_datum>)
+					return std::unexpected(TerrainError::ConversionUnavailable);
+				else
+					return PositionGeodetic<Datum>(point);
+			}
+			else
+				return PositionGeodetic<Datum>(point);
 		}
 
-		/**
-		 * @brief Convert an ellipsoidal height to orthometric height (MSL) using the TopographyModel reference geoid.
-		 *
-		 * @param[in] lat     Latitude
-		 * @param[in] lon     Longitude
-		 * @param[in] hEllip  Ellipsoidal height
-		 * @return Orthometric height (MSL, meters)
-		 */
-		[[nodiscard]] meters<T> ellipsoidToOrthometric_(const degrees<T> lat, const degrees<T> lon, const meters<T> hEllip) const
+		template<class Reference = GroundReference>
+		[[nodiscard]] static TerrainResult<meters<T>> terrainHeight_(const PositionGeodetic<Datum>& point)
 		{
-			using ref_geoid = typename traits::topography_traits<TopographyModel>::reference_geoid;
-			return coordinates::convertFromEllipsoidHeight<ref_geoid>(lat, lon, hEllip);
+			return terrainDetail::convertHeight<Vertical, Reference>(
+			    point.latitude().template to<degrees<>>(), point.longitude().template to<degrees<>>(),
+			    point.altitude().template to<meters<>>());
 		}
 
-		/**
-		 * @brief Convert a height in the current Datum's vertical datum to orthometric height (MSL) for comparison with terrain.
-		 *
-		 * @param[in] lat Latitude
-		 * @param[in] lon Longitude
-		 * @param[in] h   Height in Datum's vertical datum
-		 * @return Orthometric height (MSL, meters)
-		 */
-		[[nodiscard]] meters<T> toOrthometricMSL_(const degrees<T> lat, const degrees<T> lon, const meters<T> h) const
-		{ return ellipsoidToOrthometric_(lat, lon, toEllipsoidHeight_(lat, lon, h)); }
-
-		[[nodiscard]] meters<T> observerMSL_() const { return m_observerGeodetic.altitude(); }
-
-		[[nodiscard]] meters<T> rangeTo_(const PositionGeodetic<Datum>& tgt) const
+		// Curved profiles follow the ellipsoid. Flat profiles stay in the terrain reference.
+		[[nodiscard]] TerrainResult<meters<T>> profileHeight_(const PositionGeodetic<Datum>& point) const
 		{
-			const auto inv = coordinates::geodesicInverse(m_observerGeodetic, tgt);
-			return inv.distance();
+			return m_opt.useEarthCurvature ? terrainHeight_<typename Datum::reference_ellipsoid>(point) : terrainHeight_(point);
 		}
 
-		[[nodiscard]] std::tuple<meters<T>, meters<T>, meters<T>> directionENUTo_(const PositionGeodetic<Datum>& tgt) const
+		// A vertical ray has no surface track to march and no finite slope.
+		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> verticalIntersection_(degrees<T> elevation, meters<T> maxRange, meters<T> observer) const
 		{
-			// Convert both to ECEF, then rotate delta into the observer's ENU frame.
-			const PositionECEF<Datum> eObs(m_observerGeodetic);
-			const PositionECEF<Datum> eTgt(tgt);
+			if (!(min(maxRange, m_opt.maxRange) > 0_m))
+				return std::nullopt;
+			const auto ground = observerGround_();
+			if (!ground)
+				return std::unexpected(ground.error());
+			auto point = m_observerGeodetic;
+			const auto altitude = terrainDetail::convertHeight<GroundReference, Vertical>(
+			    point.latitude().template to<degrees<>>(), point.longitude().template to<degrees<>>(), *ground);
+			if (!altitude)
+				return std::unexpected(altitude.error());
+			const auto delta = *altitude - point.altitude().template to<meters<>>();
+			if (elevation < 0_deg ? delta >= 0_m : delta <= 0_m)
+				return std::nullopt;
+			// A crossing of the ellipsoid before the ground caps a curved ray.
+			if (m_opt.useEarthCurvature && observer.raw() * (observer + delta).raw() < 0)
+				return std::nullopt;
+			point.setAltitude(*altitude);
+			return TerrainHit{point, {}, *ground, *ground};
+		}
 
-			const auto xo = std::get<0>(eObs.point());
-			const auto yo = std::get<1>(eObs.point());
-			const auto zo = std::get<2>(eObs.point());
-
-			const auto xt = std::get<0>(eTgt.point());
-			const auto yt = std::get<1>(eTgt.point());
-			const auto zt = std::get<2>(eTgt.point());
-
-			const auto dx = xt - xo;
-			const auto dy = yt - yo;
-			const auto dz = zt - zo;
-
-			const radians<T> lat = m_observerGeodetic.latitude();
-			const radians<T> lon = m_observerGeodetic.longitude();
-
-			const auto sLat = sin(lat);
-			const auto cLat = cos(lat);
-			const auto sLon = sin(lon);
-			const auto cLon = cos(lon);
-
-			// Standard ECEF->ENU rotation (right-handed ENU).
-			const auto east  = (-sLon) * dx + (cLon) *dy;
-			const auto north = (-sLat * cLon) * dx + (-sLat * sLon) * dy + (cLat) *dz;
-			const auto up    = (cLat * cLon) * dx + (cLat * sLon) * dy + (sLat) *dz;
-
-			return {east, north, up};
+		// Relative to the curved surface a level ray rises by s^2 / (2R).
+		[[nodiscard]] meters<T> curvatureRise_(meters<T> range, EarthRadiusFactor factor) const
+		{
+			const meters<T> radius = traits::datum_traits<Datum>::reference_ellipsoid::a() * factor.raw();
+			return m_opt.useEarthCurvature ? (range * range) / (2.0 * radius) : meters<T>{};
 		}
 
 		/**
@@ -540,129 +726,96 @@ inline namespace coordinates
 		 */
 		[[nodiscard]] std::optional<meters<T>> ellipsoidCapRange_(const degrees<T> azimuth, const degrees<T> elevation) const
 		{
-			// Choose any arbitrary range (scale doesn't matter for ray direction)
-			const meters<T> kRange{1};
-
-			// Build an AER "point" at (az, el, range) from the observer origin.
-			// (No manual radians conversion needed if your azimuth/elevation are already angle units.)
-			const PositionAER<Datum> aer(azimuth, elevation, kRange, m_observerGeodetic);
-
-			// Convert that AER offset into an ENU offset (still relative to the same origin)
-			const PositionENU<Datum> enu(aer);
-
-			// Convert observer and ENU-tip into ECEF
-			const PositionECEF<Datum> eObs(m_observerGeodetic);
-			PositionECEF<Datum>       eTip(enu);
-
-			// Direction in ECEF is just (tip - origin)
-			eTip -= eObs;
-
-			// If intersectRay wants a tuple<meters, meters, meters>
-			const auto dir = eTip.point(); // (dx, dy, dz) in meters
-			const Intersection<Datum> isect = eObs.intersectRay(dir);
-
+			// Rotate the free direction directly. Subtracting two Earth-sized positions loses precision.
+			const auto beam  = coordinates::ray(m_observerGeodetic, azimuth, elevation);
+			const auto isect = beam.origin().intersectRay(beam.direction().components());
 			if (!isect.hitEllipsoid())
 				return std::nullopt;
 
-			// Hit -> geodetic -> geodesic inverse as before
-			const PositionECEF<Datum>     eHit(isect.ellipsoidECEF());
-			const PositionGeodetic<Datum> gHit(eHit);
-			const auto                    inv = coordinates::geodesicInverse(m_observerGeodetic, gHit);
-			return inv.distance();
+			const PositionECEF<Datum>     hit(isect.ellipsoidECEF(), isect.date());
+			const PositionGeodetic<Datum> surface = hit;
+			return coordinates::geodesicDistance(m_observerGeodetic, surface);
 		}
 
-		/**
-		 * @brief Cast a local azimuth/elevation ray and find the first terrain intersection.
-		 *
-		 * Uses ellipsoid intersection to cap the search range (ray cannot hit terrain beyond the ellipsoid).
-		 *
-		 * @param[in] azimuth   Azimuth (0=North, 90=East)
-		 * @param[in] elevation Elevation above local horizon
-		 * @param[in] maxRange  Maximum along-surface range to search (will be clamped by ellipsoid hit)
-		 * @return First terrain hit, or std::nullopt if no terrain blocks the ray within range.
-		 */
-		[[nodiscard]] std::optional<TerrainHit> terrainIntersectionAngles_(const degrees<T> azimuth, const degrees<T> elevation) const
+		// March in surface distance until a sample is on or below the terrain. Then bisect
+		// the same height function, keeping the last blocked sample as the upper bound.
+		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> terrainAlongPath_(
+		    const degrees<T> azimuth, const T slope, meters<T> limit, meters<T> observer,
+		    const PositionGeodetic<Datum>* target = nullptr, EarthRadiusFactor factor = EarthRadiusFactor{1}) const
 		{
-			// Ellipsoid-capped max surface range for this ray.
-			const auto sCap = ellipsoidCapRange_(azimuth, elevation);
-			if (!sCap.has_value())
+			const bool reachesTarget = target && limit <= m_opt.maxRange;
+			limit = min(limit, m_opt.maxRange);
+			if (!(limit > 0.0_m))
 				return std::nullopt;
 
-			const auto maxMeters = min(*sCap, m_opt.maxRange);
-			if (maxMeters <= 0.0_m)
-				return std::nullopt;
+			// A short first step can cross into coverage even when the origin itself is missing.
+			if (const auto ground = observerGround_(); !ground)
+				return std::unexpected(ground.error());
 
-			// Convert elevation to vertical slope per meter of surface distance.
-			const T slope = tan(elevation);
+			const auto growth   = std::max(1.0, m_opt.bracketGrowth);
+			auto       step     = max(1.0_m, m_opt.initialBracketStep);
+			// A steep, flat-mode ray has no ellipsoid cap to bound the initial drop.
+			// Limit it to one step so that bisection can still resolve the hit height.
+			if (!target && !m_opt.useEarthCurvature && slope < -1)
+				step /= -slope;
 
-			const auto obsMSL = observerMSL_();
-
-			auto step = max(1.0_m, m_opt.initialBracketStep);
-			if (!(m_opt.bracketGrowth > 1.0))
-				step = std::max(step, 100.0_m);
-
-			auto s0 = 0.0_m;
-
-			// March outward with increasing step until we bracket (ray-ground) crossing.
-			for (auto s1 = step; s1 <= maxMeters;)
+			meters<T>                 lower{};
+			auto                      range = min(limit, step);
+			std::optional<TerrainHit> hit;
+			auto                      remaining = m_opt.refineIterations;
+			for (;;)
 			{
-				const auto direct = coordinates::geodesicDirect(m_observerGeodetic, azimuth, s1);
-				const auto p      = direct.destination();
+				// Use the exact endpoint on tile edges instead of round-tripping through a geodesic.
+				auto point = reachesTarget && range == limit ? *target : coordinates::geodesicDirect(m_observerGeodetic, azimuth, range).destination();
+				const auto lat = point.latitude().template to<degrees<T>>();
+				const auto lon = point.longitude().template to<degrees<T>>();
+				const auto sample = groundAt_(lat, lon);
+				if (!sample)
+					return std::unexpected(sample.error());
+				const auto ground = *sample;
 
-				const auto ground = TopographyModel::orthometricHeight(p.latitude(), p.longitude());
-				const auto rayH   = obsMSL + s1 * slope;
-				const T    f1     = (rayH - ground).value();
-
-				if (f1 <= 0)
+				auto height = observer + range * slope + curvatureRise_(range, factor);
+				if (m_opt.useEarthCurvature)
 				{
-					// Bracket found [s0, s1]. Refine.
-					return refineTerrainHit_(azimuth, slope, s0, s1);
+					// Evaluate the geoid at each sample to express the ellipsoidal profile in the terrain reference.
+					const auto local = terrainDetail::convertHeight<typename Datum::reference_ellipsoid, GroundReference>(lat, lon, height);
+					if (!local)
+						return std::unexpected(local.error());
+					height = *local;
 				}
-
-				s0 = s1;
-
-				// Grow step.
-				s1   = min(maxMeters, s1 + step);
-				step = step * m_opt.bracketGrowth;
-				step = min(step, 5000.0_m);
-				if (s1 == maxMeters)
-					break;
-			}
-
-			return std::nullopt;
-		}
-
-		[[nodiscard]] std::optional<TerrainHit> refineTerrainHit_(const degrees<T> azi, const T slope, meters<T> sLo, meters<T> sHi) const
-		{
-			const auto obsMSL = observerMSL_();
-
-			for (std::size_t i = 0; i < m_opt.refineIterations; ++i)
-			{
-				const meters<T> sMid{(sLo.value() + sHi.value()) * static_cast<T>(0.5)};
-				const auto      direct = coordinates::geodesicDirect(m_observerGeodetic, azi, sMid);
-				const auto      p      = direct.destination();
-
-				const auto ground = TopographyModel::orthometricHeight(p.latitude(), p.longitude());
-				const auto rayH   = obsMSL + units::length::meters<T>{sMid.value() * slope};
-				const T    fMid   = (rayH - ground).value();
-
-				if (fMid <= static_cast<T>(0))
-					sHi = sMid;
+				if (height <= ground)
+				{
+					hit = TerrainHit{point, range, height, ground};
+				}
 				else
-					sLo = sMid;
+					lower = range;
+
+				if (hit)
+				{
+					if (remaining == 0)
+						break;
+					--remaining;
+					range = lower + (hit->range - lower) * 0.5;
+					if (range == lower || range == hit->range)
+						break;
+				}
+				else
+				{
+					// Test the endpoint once, including when it precedes the first full step.
+					if (range == limit)
+						return std::nullopt;
+					range = min(limit, range + step);
+					if (!(range > lower))
+						return std::nullopt;
+					step = min(step * growth, 5000.0_m);
+				}
 			}
-
-			const auto direct = coordinates::geodesicDirect(m_observerGeodetic, azi, sHi);
-			const auto p      = direct.destination();
-			const auto ground = TopographyModel::orthometricHeight(p.latitude(), p.longitude());
-			const auto rayH   = obsMSL + units::length::meters<T>{sHi.value() * slope};
-
-			TerrainHit hit;
-			hit.hit = p;
-			hit.hit.setAltitude(rayH);    // MSL height at intersection
-			hit.range     = sHi;
-			hit.rayHeight = rayH;
-			hit.ground    = ground;
+			// The marcher works in the source height reference. Convert only the final point back.
+			const auto altitude = terrainDetail::convertHeight<GroundReference, Vertical>(
+			    hit->hit.latitude().template to<degrees<>>(), hit->hit.longitude().template to<degrees<>>(), hit->rayHeight);
+			if (!altitude)
+				return std::unexpected(altitude.error());
+			hit->hit.setAltitude(*altitude);
 			return hit;
 		}
 
@@ -682,4 +835,27 @@ inline namespace coordinates
 				throw std::runtime_error("LineOfSight::writePPM_: failed while writing file");
 		}
 	};
+
+	template<class Datum, is_terrain_source Source>
+	LineOfSight(const PositionGeodetic<Datum>&, Terrain<Source>, const LineOfSightOptions& = {}) -> LineOfSight<Datum, Terrain<Source>>;
+
+	//	----------------------------------------------------------------------------
+	//	FUNCTION: terrainIntersection [free]
+	//  ----------------------------------------------------------------------------
+	///	@brief		The first terrain intersection of a ray -- the whole query in one argument.
+	///	@details	A ray already carries its origin and direction, so a terrain hit needs nothing else: this
+	///				marches the ray against the topography model from the ray's own origin. The topography model
+	///				(and thus the reference geoid) is a template parameter defaulting to `DTED`; the tile is
+	///				resolved by that model. Prefer this to constructing a `LineOfSight` by hand when all you have
+	///				is a ray -- it minimizes the call to its single essential argument.
+	///	@tparam		Datum	the returned hit datum. Defaults to `datums::WGS84_G1674` (ellipsoidal).
+	///	@param[in]	ray	an ECEF ray on the horizontal datum of `Datum`.
+	///	@return		the first terrain hit, or `std::nullopt` if the ray clears the terrain.
+	//  ----------------------------------------------------------------------------
+	template<class Datum = datums::WGS84_G1674, class TopographyModel = topography::DTED, terrainDetail::WorldRay<Datum> RayFrame>
+	[[nodiscard]] auto terrainIntersection(const Ray<RayFrame>& ray)
+	{
+		const LineOfSight<Datum, TopographyModel> los{PositionECEF<Datum>(ray.origin())};
+		return los.terrainIntersection(ray);
+	}
 }    // namespace coordinates

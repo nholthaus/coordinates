@@ -52,6 +52,8 @@
 inline namespace coordinates
 {
     using namespace units::literals;
+    using units::length::meters;
+    using units::angle::degrees;
 
     //----------------------------------
     //	BASE GEOID
@@ -60,7 +62,7 @@ inline namespace coordinates
     template <typename ReferenceEllipsoid>
     struct Geoid
     {
-        typedef ReferenceEllipsoid reference_ellipsoid;
+        using reference_ellipsoid = ReferenceEllipsoid;
     };
 
     namespace geoids
@@ -108,7 +110,7 @@ inline namespace coordinates
             * @param[in]	longitude longitude to find the undulation at, either in -180W to 180E, or 0E to 360E
             * @returns		0 meters for all lat/lon combinations.
             */
-            static constexpr meters<> undulation(degrees<> latitude, degrees<> longitude)
+            static constexpr meters<> undulation([[maybe_unused]] degrees<> latitude, [[maybe_unused]] degrees<> longitude)
             {
                 return 0_m;
             }
@@ -145,7 +147,7 @@ inline namespace coordinates
             * @param[in]	longitude longitude to find the undulation at, either in -180W to 180E, or 0E to 360E
             * @returns		geoid undulation at (latitude, longitude) relative to the WGS84 ellipsoid.
             */
-            static constexpr meters<> undulation(degrees<> latitude, degrees<> longitude)
+            static meters<> undulation(degrees<> latitude, degrees<> longitude)
             {
                 // convert from -180  180 to 0 360 if need be.
                 longitude = longitude < 0.0_deg ? longitude + 360.0_deg : longitude;
@@ -169,13 +171,13 @@ inline namespace coordinates
             	const double divisor = EGM96LUT_DIVISOR;
 
                 // round to nearest 0.25 towards +90.0 (index 0)
-                auto lat = ceil(latitude * dimensionless{1.0} / precision) / (dimensionless{1.0} / precision);
+                auto lat = ceil(latitude * units::dimensionless{1.0} / precision) / (units::dimensionless{1.0} / precision);
                 int latIndex = static_cast<int>((lat - 90.0_deg) / -precision);
                 // convert to 0 = North, -180 = South. gives values where 0 = North and 720 = South
 
                 // round to nearest 0.25 towards 0.0 (index 0)
                 auto lon = floor(longitude * 1.0 / precision) / (1.0 / precision);
-                // round to the nearest quarter. The LUT has increments of 15 arcsec = 0.25 degrees
+                // round to the nearest quarter. The LUT has increments of 15 arcmin = 0.25 degrees
                 int lonIndex = static_cast<int>(lon / precision); // gives values where 0 = East and 1440 = West
 
                 auto xVal = (lat - latitude) / precision;
@@ -185,10 +187,10 @@ inline namespace coordinates
 
                 // create surface of points to interpolate with
                 interpolationMatrix<double> surface;
-                constexpr int interpolationDimension = surface.size();
+                constexpr int interpolationDimension = static_cast<int>(surface.size());
 
-                constexpr int nrows  = EGM96LUT.size();
-                constexpr int ncols  = EGM96LUT[0].size();
+                constexpr int nrows  = static_cast<int>(EGM96LUT.size());
+                constexpr int ncols  = static_cast<int>(EGM96LUT[0].size());
                 constexpr int period = ncols - 1; // assume last column duplicates first
 
                 for (int i = 0; i < interpolationDimension; ++i)
@@ -237,17 +239,17 @@ inline namespace coordinates
              * @param[in]	longitude longitude to find the undulation at, either in -130W to -60W, or 230E to 300E
              * @returns		geoid undulation at (latitude, longitude) relative to the GRS80 ellipsoid.
              */
-            static constexpr meters<> undulation(degrees<> latitude, degrees<> longitude)
+            static meters<> undulation(degrees<> latitude, degrees<> longitude)
             {
                 // convert from -180  180 to 0 360 if need be.
                 longitude = longitude < 0.0_deg ? longitude + 360.0_deg : longitude;
 
                 if (latitude > 58_deg || latitude < 24_deg)
-                    throw std::runtime_error("Latitude out of bounds while calculating GEOID12A undulation.");
+                    throw std::runtime_error("Latitude out of bounds while calculating USGG2012 undulation.");
                 if (longitude > 300_deg || longitude < 230_deg)
-                    throw std::runtime_error("Longitude out of bounds while calculating GEOID12A undulation.");
+                    throw std::runtime_error("Longitude out of bounds while calculating USGG2012 undulation.");
 
-                // convert the lat/lon to the closest indices in the EGM96 look-up table.
+                // convert the lat/lon to the closest indices in the USGG2012 look-up table.
                 // The LUT layout is :
                 //
                 //  58 N + ----------------- +
@@ -281,8 +283,8 @@ inline namespace coordinates
                 interpolationMatrix<long double> elevationSurface;
                 constexpr std::size_t interpolationDimension = elevationSurface.size();
 
-                constexpr int numLatitudeLines  = USGG2012LUT.size();
-                constexpr int numLongitudeLines = USGG2012LUT[0].size();
+                constexpr int numLatitudeLines  = static_cast<int>(USGG2012LUT.size());
+                constexpr int numLongitudeLines = static_cast<int>(USGG2012LUT[0].size());
 
                 for (int i = 0; i < static_cast<int>(interpolationDimension); ++i)
                 {
@@ -334,7 +336,7 @@ inline namespace coordinates
              * @param[in]	longitude longitude to find the undulation at, either in -130W to -60W, or 230E to 300E
              * @returns		geoid undulation at (latitude, longitude) relative to the NAVD88 Datum.
              */
-            static constexpr meters<> undulation(degrees<> latitude, degrees<> longitude)
+            static meters<> undulation(degrees<> latitude, degrees<> longitude)
             {
                 // convert from -180  180 to 0 360 if need be.
                 longitude = longitude < 0.0_deg ? longitude + 360.0_deg : longitude;
@@ -381,11 +383,11 @@ inline namespace coordinates
                 constexpr auto numLatitudeLines  = static_cast<int>(GEOID12ALUT.size());
                 constexpr auto numLongitudeLines = static_cast<int>(GEOID12ALUT[0].size());
 
-                for (int i = 0; i < interpolationDimension; ++i)
+                for (int i = 0; i < static_cast<int>(interpolationDimension); ++i)
                 {
                     const int row = clamp_index(latIndex + (i - 1), 0, numLatitudeLines - 1);
 
-                    for (int j = 0; j < interpolationDimension; ++j)
+                    for (int j = 0; j < static_cast<int>(interpolationDimension); ++j)
                     {
                         const int col = clamp_index(lonIndex + (j - 1), 0, numLongitudeLines - 1);
                         elevationSurface[i][j] = GEOID12ALUT[row][col] / divisor;
@@ -409,16 +411,17 @@ inline namespace coordinates
         template <class T, typename = void>
         struct geoid_traits
         {
-            typedef void reference_ellipsoid;
+            using reference_ellipsoid = void;
         };
 
         /**
          * @brief		Traits class defining the properties of a geoid.
          */
         template <class T>
-        struct geoid_traits<T, std::void_t<typename T::reference_ellipsoid>>
+            requires requires { typename T::reference_ellipsoid; }
+        struct geoid_traits<T, void>
         {
-            typedef T::reference_ellipsoid reference_ellipsoid;
+            using reference_ellipsoid = T::reference_ellipsoid;
             ///< Ellipsoid that the geoid model is referenced to.
         };
     }

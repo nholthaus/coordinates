@@ -41,6 +41,7 @@
 //------------------------
 
 #include "abstractTile.h"
+#include "terrainResult.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -85,8 +86,8 @@ inline namespace coordinates
 			 * @details		Explicitly forces tile data to load from disc. This should not need to be
 			 *				called by users since the other tile functions like `metadata()` and `elevation`
 			 *				will load the data if required.
-			 * @returns		returns true on success, false on failure or if the tile does not have a
-			 *				valid data source (i.e. if it was default constructed)
+			 * @returns		true on success
+			 * @throws		tile_invalid if the file is unavailable, tile_exception if its layout is invalid.
 			 */
 			bool load() const override;
 
@@ -105,6 +106,7 @@ inline namespace coordinates
 			 * @param[in]	latitude	latitude of location at which to find terrain elevation.
 			 * @param[in]	longitude	longitude of location at which to find terrain elevation.
 			 * @returns		elevation, in meters, at the given lat/lon coordinate
+			 * @throws		TerrainException with TerrainError::NoData if interpolation requires a void post.
 			 */
 			units::meters<> elevation(const units::degrees<>& latitude, const units::degrees<>& longitude) const override;
 
@@ -115,6 +117,7 @@ inline namespace coordinates
 			 * @param[in]	latitudeIndex	index in data corresponding to latitude axis
 			 * @param[in]	longitudeIndex	index in data corresponding to longitude axis
 			 * @returns		elevation (meters) at the indices provided.
+			 * @throws		TerrainException with TerrainError::NoData for a void post.
 			 */
 			units::meters<> elevation(size_t latitudeIndex, size_t longitudeIndex) const override;
 
@@ -178,19 +181,18 @@ inline namespace coordinates
 			template <typename DTEDFileMask>
 			int16_t elevationFromIndex(size_t latitudeIndex, size_t longitudeIndex) const
 			{
-				// table look-up
-				const auto&   be  = reinterpret_cast<DTEDFileMask*>(m_data.data())->dataRecord[longitudeIndex].elevation[latitudeIndex];
-				const auto*   raw = reinterpret_cast<const std::uint8_t*>(&be);
-				const int16_t e   = static_cast<int16_t>((static_cast<std::uint16_t>(raw[0]) << 8u) | static_cast<std::uint16_t>(raw[1]));
+				using Record = typename DTEDFileMask::DataRecord;
+				const auto offset = offsetof(DTEDFileMask, dataRecord) + longitudeIndex * sizeof(Record) +
+				                    offsetof(Record, elevation) + latitudeIndex * sizeof(int16_t);
+				const auto* raw = m_data.data() + offset;
+				const auto value = (std::to_integer<unsigned>(raw[0]) << 8u) | std::to_integer<unsigned>(raw[1]);
 
-				// elevation is stored as 16-bit big-endian int, where MSB is a sign bit (0 = positive, 1 = negative)
-				const bool signBit = static_cast<bool>(e & 0x8000);
-				// true is guaranteed == 1 by the c++ standard: http://stackoverflow.com/questions/2725044/can-i-assume-booltrue-int1-for-any-c-compiler
-				const int16_t elevation_m = (e & 0x7FFF);
-				if (signBit)
-					return -elevation_m;
+				// DTED uses big-endian signed magnitude. The reserved -32767 code marks a void.
+				if (value == 0xffffu)
+					throw TerrainException(TerrainError::NoData);
 
-				return elevation_m;
+				const auto magnitude = static_cast<int16_t>(value & 0x7fffu);
+				return (value & 0x8000u) ? static_cast<int16_t>(-magnitude) : magnitude;
 			}
 
 			/**

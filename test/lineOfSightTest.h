@@ -14,6 +14,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -33,71 +35,6 @@ inline namespace coordinates
 {
 	namespace test
 	{
-		//--------------------------------------------------------------------------------
-		//  FUNCTION: parse_dted_cell_origin
-		//--------------------------------------------------------------------------------
-		/**
-		 * @brief Parse a DTED path like .../W122/N37.dt2 into the cell origin lat/lon.
-		 * @param[in] filePath DTED file path
-		 * @param[out] cellLatDeg integer cell latitude (southwest corner latitude)
-		 * @param[out] cellLonDeg integer cell longitude (southwest corner longitude)
-		 * @return True on success.
-		 */
-		static bool parse_dted_cell_origin(const std::filesystem::path& filePath, int& cellLatDeg, int& cellLonDeg)
-		{
-			// Match the same structure DTEDTileManager uses:
-			//   .../(W|E)###/(N|S)###.dt[0-2]
-			static const std::regex rx(R"(.*[/\\]([WwEe])(\d{1,3})[/\\_]([NnSs])(\d{1,3})\.dt([0-2]))");
-
-			std::smatch       m;
-			const std::string s = filePath.generic_string();
-			if (!std::regex_match(s, m, rx) || m.size() != 6)
-				return false;
-
-			int lon = std::stoi(m[2].str());
-			if (m[1].str() == "W" || m[1].str() == "w")
-				lon = -lon;
-
-			int lat = std::stoi(m[4].str());
-			if (m[3].str() == "S" || m[3].str() == "s")
-				lat = -lat;
-
-			cellLatDeg = lat;
-			cellLonDeg = lon;
-			return true;
-		}
-
-		//--------------------------------------------------------------------------------
-		//  FUNCTION: read_ppm_p6
-		//--------------------------------------------------------------------------------
-		/**
-		 * @brief Minimal PPM (P6) reader.
-		 */
-		static void read_ppm_p6(const std::filesystem::path& path, int& w, int& h, std::vector<std::uint8_t>& rgb)
-		{
-			std::ifstream in(path, std::ios::binary);
-			ASSERT_TRUE(in.is_open()) << "Failed to open PPM: " << path.string();
-
-			std::string magic;
-			in >> magic;
-			ASSERT_EQ(magic, "P6");
-
-			in >> w >> h;
-			ASSERT_GT(w, 0);
-			ASSERT_GT(h, 0);
-
-			int maxv = 0;
-			in >> maxv;
-			ASSERT_EQ(maxv, 255);
-
-			// Consume the single whitespace char after header.
-			in.get();
-
-			rgb.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3);
-			in.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
-			ASSERT_TRUE(in.good()) << "PPM pixel read failed (unexpected EOF?)";
-		}
-
 		/**
 		 * @brief Simple in-memory synthetic tile.
 		 *
@@ -253,7 +190,190 @@ inline namespace coordinates
 
 	}    // namespace test
 
-	TEST_F(LineOfSightTest, terrainLOS_and_viewshedOverlayPPM)
+	// The exact horizontal range on this plane at -45 degrees is the observer's height above it.
+	struct LevelTerrain
+	{
+		static meters<> orthometricHeight(degrees<>, degrees<>)
+		{
+			return 100_m;
+		}
+	};
+
+	TEST(LineOfSightTerrain, lookAnglesKeepSignedWestAndNearVerticalElevation)
+	{
+		using Point = PositionGeodetic<datums::WGS84_G1674>;
+		// Here ECEF (1, -sqrt(2), 0) has local east, north and up components (-1, 1, -1).
+		const Point site(45_deg, 90_deg, 200_m, 2024.25_yr);
+		const auto [az, el] = terrainDetail::lookAngles<double>(site, {1_m, meters<>(-std::sqrt(2.0)), 0_m});
+		EXPECT_NEAR(az.raw(), -45.0, 1e-10);
+		EXPECT_NEAR(el.raw(), -35.264389682754654, 1e-10);
+
+		// At the equator and prime meridian, +X is up and +Y is east.
+		const Point origin(0_deg, 0_deg, 200_m);
+		const auto [east, high] = terrainDetail::lookAngles<double>(origin, {1_m, 1e-10_m, 0_m});
+		EXPECT_NEAR(east.raw(), 90.0, 1e-10);
+		EXPECT_NEAR(high.raw(), 89.99999999427042, 1e-10);
+	}
+
+	TEST(LineOfSightTerrain, shallowWestwardRayStopsAtTheEquatorialEllipsoid)
+	{
+		using Datum = datums::WGS84_G1674;
+		const PositionGeodetic<Datum> site(0_deg, 0_deg, 200_m, 2024.25_yr);
+		// Make the first sample land on the cap, with no refinement toward the 100 m plane.
+		LineOfSightOptions options;
+		options.initialBracketStep = 50000_m;
+		options.maxRange = 50000_m;
+		options.refineIterations = 0;
+		const LineOfSight<Datum, LevelTerrain> los(site, options);
+		const auto beam = ray(site, -90_deg, -0.5_deg);
+		const auto hit = los.terrainIntersection(beam);
+		ASSERT_TRUE(hit);
+
+		// In the equatorial circle the near intersection subtends beta - acos((a + h) cos(beta) / a).
+		constexpr double a = 6378137.0;
+		const double beta = radians<>(0.5_deg).raw();
+		const double expected = a * (beta - std::acos((a + 200.0) * std::cos(beta) / a));
+		EXPECT_NEAR(hit->range.raw(), expected, 1e-4);
+		EXPECT_LT(hit->hit.longitude().raw(), 0.0);
+		EXPECT_EQ(hit->hit.date(), site.date());
+	}
+
+	TEST(LineOfSightTerrain, searchesTheLastIntervalEvenBeforeTheFirstStep)
+	{
+		using Datum = datums::WGS84_G1674;
+		using LOS   = LineOfSight<Datum, LevelTerrain>;
+
+		LineOfSightOptions opt;
+		opt.useEarthCurvature = false;
+		for (const auto cap : {30_m, 150_m, 200_m})
+		{
+			SCOPED_TRACE(cap.value());
+			opt.maxRange        = cap;
+			const auto crossing = cap - 10_m;
+			const LOS  los(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m + crossing), opt);
+			const auto hit = los.terrainIntersection(90_deg, -45_deg);
+			EXPECT_FALSE(los.terrainIntersection(90_deg, -45_deg, crossing - 1_m));
+			ASSERT_TRUE(hit);
+			EXPECT_NEAR(hit->range.value(), crossing.value(), 1e-4);
+
+			// A caller can shorten the configured range but cannot extend it.
+			const LOS pastEnd(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m + cap + 1_m), opt);
+			EXPECT_FALSE(pastEnd.terrainIntersection(90_deg, -45_deg, cap + 10_m));
+		}
+	}
+
+	TEST(LineOfSightTerrain, constantSpacingFindsANarrowRidgeBetweenCoarseSamples)
+	{
+		struct Ridge
+		{
+			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
+			{
+				// Along the equator this spans 250.47 to 261.60 m, between the 200 and 300 m posts.
+				return longitude >= 0.00225_deg && longitude <= 0.00235_deg ? 120_m : 0_m;
+			}
+		};
+		using Datum = datums::WGS84_G1674;
+		LineOfSightOptions opt;
+		opt.useEarthCurvature  = false;
+		opt.initialBracketStep = 10_m;
+		opt.bracketGrowth      = 1;
+		const LineOfSight<Datum, Ridge> los(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m), opt);
+		EXPECT_FALSE(los.terrainIntersection(90_deg, 0_deg, 250_m));
+		const auto hit = los.terrainIntersection(90_deg, 0_deg, 400_m);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->range.raw(), 6378137.0 * radians<>(0.00225_deg).raw(), 1e-5);
+	}
+
+	TEST(LineOfSightTerrain, stopsSamplingAtCallerOrTargetRange)
+	{
+		struct NearTerrain
+		{
+			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
+			{
+				// At the equator 0.0003 degrees is about 33 m. The first default step is 100 m.
+				EXPECT_LT(longitude.value(), 0.0003);
+				return 100_m;
+			}
+		};
+		using Datum = datums::WGS84_G1674;
+		const LineOfSight<Datum, NearTerrain> los(PositionGeodetic<Datum>(0_deg, 0_deg, 120_m));
+		const auto                            hit = los.terrainIntersection(90_deg, -45_deg, 30_m);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->range.value(), 20.0, 1e-3);
+		EXPECT_TRUE(los.lineOfSightTerrain(PositionGeodetic<Datum>(0_deg, 0.00025_deg, 100_m)));
+	}
+
+	TEST(LineOfSightTerrain, retainsTheEndpointAndPropagatesRefinementFailures)
+	{
+		struct PartialTerrain
+		{
+			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
+			{
+				if (longitude > 0.0001_deg && longitude < 0.0002_deg)    // Only the 15 m midpoint is missing.
+					throw std::out_of_range("Missing terrain");
+				return 100_m;
+			}
+		};
+		using Datum = datums::WGS84_G1674;
+		LineOfSightOptions opt;
+		opt.useEarthCurvature = false;
+		opt.refineIterations  = 0;
+		LineOfSight<Datum, PartialTerrain> los(PositionGeodetic<Datum>(0_deg, 0_deg, 120_m), opt);
+		EXPECT_FALSE(los.terrainIntersection(90_deg, -45_deg, 0_m));
+		const auto hit = los.terrainIntersection(90_deg, -45_deg, 30_m);
+		ASSERT_TRUE(hit);
+		EXPECT_UNITS_EQ(30_m, hit->range);
+		EXPECT_UNITS_NEAR(90_m, hit->rayHeight, 1e-8_m);
+		EXPECT_UNITS_EQ(100_m, hit->ground);
+
+		opt.refineIterations = 1;
+		los.setOptions(opt);
+		EXPECT_THROW((void) los.terrainIntersection(90_deg, -45_deg, 30_m), std::out_of_range);
+	}
+
+	TEST(LineOfSightTerrain, stopsAtGroundTargetsAlongBothEllipsoidAxes)
+	{
+		using Datum = datums::WGS84_G1674;
+		using Point = PositionGeodetic<Datum>;
+		const Point observer(0_deg, 0_deg, 120_m);
+		for (const bool curved : {true, false})
+		{
+			LineOfSightOptions opt;
+			opt.useEarthCurvature = curved;
+			const LineOfSight<Datum, LevelTerrain> los(observer, opt);
+			EXPECT_TRUE(los.lineOfSightTerrain(Point(0.05_deg, 0_deg, 100_m)));
+			EXPECT_TRUE(los.lineOfSightTerrain(Point(0_deg, 0.05_deg, 100_m)));
+			EXPECT_FALSE(los.lineOfSightTerrain(Point(0.05_deg, 0_deg, 99_m)));
+		}
+	}
+
+	TEST(LineOfSightTerrain, usesTheSameCurvatureDuringSearchAndRefinement)
+	{
+		using Datum = datums::WGS84_G1674;
+		const PositionGeodetic<Datum> observer(0_deg, 0_deg, 200_m);
+		const degrees<>               elevation = radians<>(std::atan(-0.006));
+		LineOfSightOptions            opt;
+		opt.maxRange = 30000_m;
+
+		// First root of 100 - 0.006 s + s^2 / (2 a) = 0 on the equator.
+		constexpr double                       a        = 6378137.0;
+		const double                           expected = 200.0 / (0.006 + std::sqrt(0.006 * 0.006 - 200.0 / a));
+		const LineOfSight<Datum, LevelTerrain> curved(observer, opt);
+		const auto                             hit = curved.terrainIntersection(90_deg, elevation);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->range.value(), expected, 1e-3);
+		EXPECT_NEAR(hit->rayHeight.value(), 100.0, 1e-5);
+		EXPECT_NEAR(hit->hit.altitude().value(), 100.0, 1e-5);
+		EXPECT_FALSE(curved.terrainIntersection(90_deg, elevation, meters<>(expected - 1.0)));
+
+		opt.useEarthCurvature = false;
+		const LineOfSight<Datum, LevelTerrain> flat(observer, opt);
+		const auto                             flatHit = flat.terrainIntersection(90_deg, elevation);
+		ASSERT_TRUE(flatHit);
+		EXPECT_NEAR(flatHit->range.value(), 100.0 / 0.006, 1e-3);
+	}
+
+	TEST(LineOfSightTerrain, terrainLOS_and_viewshedOverlayPPM)
 	{
 		using Datum = datums::WGS84_G1674;
 		using LOS   = LineOfSight<Datum, test::SyntheticTopography, double>;
@@ -278,7 +398,7 @@ inline namespace coordinates
 		opt.bracketGrowth      = 1.5;
 		opt.refineIterations   = 18;
 		opt.threadCount        = 1;        // deterministic
-		opt.useEarthCurvature  = false;    // keep TEST_F local/simple
+		opt.useEarthCurvature  = false;    // keep the test local/simple
 		opt.preferFastEarlyOut = false;
 		opt.overlayTint        = 0.40;
 
@@ -336,11 +456,85 @@ inline namespace coordinates
 		}
 	}
 
+	TEST(LineOfSightTerrain, LeavesUnresolvedPixelsUntinted)
+	{
+		struct SparseSurface
+		{
+			using Reading = Elevation<horizontalDatums::WGS84_G1674, geoids::EGM96, TerrainSurface::Ground>;
+			TerrainResult<Reading> sample(angles::Latitude, angles::Longitude lon) const
+			{
+				if (lon.raw() > 0.04 && lon.raw() < 0.06)
+					return std::unexpected(TerrainError::NoData);
+				return Reading{0_m};
+			}
+		};
+		test::SyntheticTile tile(0_deg, 0_deg, 0.1_deg, 0.1_deg, 0.01_deg, 0.05_deg, 200_m);
+		LineOfSightOptions options;
+		options.useEarthCurvature = false;
+		options.threadCount = 2;
+		const PositionGeodetic<datums::WGS84_G1674_MSL> observer(0.05_deg, 0.02_deg, 50_m);
+		const LineOfSight los(observer, Terrain{SparseSurface{}}, options);
+		const auto path = std::filesystem::temp_directory_path() / "coordinates_los_missing.ppm";
+		los.saveViewshedOverlayPPM(&tile, 0.01_deg, path.string());
+
+		std::size_t width{}, height{};
+		std::vector<std::uint8_t> rgb;
+		test::readPpmP6(path, width, height, rgb);
+		std::filesystem::remove(path);
+		ASSERT_EQ(11u, width);
+		ASSERT_EQ(11u, height);
+		for (const auto column : {5u, 8u})    // Missing target and missing intermediate sample.
+		{
+			const auto [r, g, b] = test::pixelAt(rgb, width, 5, column);
+			EXPECT_EQ(r, g);
+			EXPECT_EQ(r, b);
+		}
+	}
+
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+	TEST(LineOfSightDTED, MatchesSerialAndParallelViewshedsOnColdAndWarmTiles)
+	{
+		// The base tile owns its storage. Only the checked terrain source shares a cache between workers.
+		const DTEDTile tile("resources/e141_s13.dt1");
+		const PositionGeodetic<WGS84_G1674_MSL> observer(-12.98_deg, 141.98_deg, 200_m);
+		const auto path = std::filesystem::temp_directory_path() /
+		                  ("dted-viewshed-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".ppm");
+		std::vector<std::uint8_t> reference;
+		for (const auto workers : {1u, 4u})
+		{
+			LineOfSightOptions options;
+			options.useEarthCurvature = false;
+			options.threadCount = workers;
+			options.initialBracketStep = 1000_m;
+			const LineOfSight los(observer, Terrain{DTEDTiles{"resources"}}, options);
+			for (int pass = 0; pass < 2; ++pass)
+			{
+				SCOPED_TRACE(testing::Message() << "workers " << workers << ", pass " << pass);
+				los.saveViewshedOverlayPPM(&tile, 0.1_deg, path.string());
+				std::size_t width{}, height{};
+				std::vector<std::uint8_t> rgb;
+				test::readPpmP6(path, width, height, rgb);
+				std::filesystem::remove(path);
+				ASSERT_EQ(11u, width);
+				ASSERT_EQ(11u, height);
+				if (reference.empty())
+				{
+					bool tinted = false;
+					for (std::size_t i = 0; i < rgb.size(); i += 3)
+						tinted |= rgb[i] != rgb[i + 1];
+					ASSERT_TRUE(tinted);
+					reference = rgb;
+				}
+				else
+				{
+					EXPECT_EQ(reference, rgb);
+				}
+			}
+		}
+	}
+
 	TEST(LineOfSightDTED, Viewshed_w115_n37)
 	{
-		// const char* dtedRoot = std::getenv("DTED_ROOT_DIR");
-		// ASSERT_NE(dtedRoot, nullptr) << "DTED_ROOT_DIR must be set for this test";
-
 		// Fixed tile selection
 		constexpr degrees tileLat = 37.0566666667_deg;      // N37
 		constexpr degrees tileLon = -115.0_deg;    // W115
@@ -351,9 +545,9 @@ inline namespace coordinates
 		ASSERT_TRUE(tile) << "Failed to load DTED tile w115_n37.dt2";
 
 		// Observer: center of tile, slightly above ground
-		const PositionGeodetic<WGS84_G1674> observer(37.0566666667_deg, -114.5633333333_deg, 762.0_m);
+		const PositionGeodetic<WGS84_G1674_MSL> observer(37.0566666667_deg, -114.5633333333_deg, 762.0_m);
 
-		LineOfSight<WGS84_G1674> los(observer);
+		LineOfSight<WGS84_G1674_MSL> los(observer);
 
 		// Output path
 		std::filesystem::path out = std::filesystem::temp_directory_path() / "coordinates_los_w115_n37.ppm";
@@ -389,7 +583,6 @@ inline namespace coordinates
 		{
 			unsigned char r = pixels[i + 0];
 			unsigned char g = pixels[i + 1];
-			unsigned char b = pixels[i + 2];
 
 			if (g > r + 5)
 				sawGreenish = true;
@@ -403,4 +596,5 @@ inline namespace coordinates
 		EXPECT_TRUE(sawGreenish) << "Expected at least one visible (greenish) pixel";
 		EXPECT_TRUE(sawReddish) << "Expected at least one blocked (reddish) pixel";
 	}
+#endif    // COORDINATES_ENABLE_DTED
 }    // namespace coordinates

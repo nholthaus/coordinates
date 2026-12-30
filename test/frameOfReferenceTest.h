@@ -262,6 +262,36 @@ namespace
 		EXPECT_TRUE((std::is_same<Geodetic2DFrame<horizontalDatums::WGS84_G1674>, typename coordinates::traits::least_common_ancestor<Geodetic3DFrame<datums::WGS84_G1674_MSL>, Geodetic3DFrame<datums::WGS84_G1674_AGL>>::type>::value));
 	}
 
+	// The depth/LCA machinery is generic over ANY single-parent graph, not just the frame graph: it takes a
+	// `Parent` accessor supplying each node's parent edge. This proves it routes over a synthetic node graph
+	// (Leaf -> Mid -> Root, Root its own parent) with a custom accessor -- the same algorithm the frame graph
+	// and, in future, a same-dimension kind graph both use.
+	struct GraphRoot;
+	struct GraphMid;
+	struct GraphLeaf;
+	template<class N> struct testParent { using type = N; };            // default: node is its own root
+	template<> struct testParent<GraphLeaf> { using type = GraphMid; };
+	template<> struct testParent<GraphMid>  { using type = GraphRoot; };
+	template<> struct testParent<GraphRoot> { using type = GraphRoot; };
+	template<class N> struct alwaysAncestor : std::true_type {};        // any node is an accepted ancestor
+
+	TEST_F(FrameOfReferenceTest, least_common_ancestor_generic_graph)
+	{
+		using coordinates::traits::detail::depth;
+		using coordinates::traits::detail::least_common_ancestor;
+
+		// depth counts hops to the root over the custom parent accessor.
+		EXPECT_EQ(0, (depth<GraphRoot, testParent>::value));
+		EXPECT_EQ(1, (depth<GraphMid, testParent>::value));
+		EXPECT_EQ(2, (depth<GraphLeaf, testParent>::value));
+
+		// LCA over the synthetic graph: Leaf & Mid meet at Mid; Leaf & Root meet at Root; a node with itself
+		// is itself.
+		EXPECT_TRUE((std::is_same_v<GraphMid, typename least_common_ancestor<GraphLeaf, GraphMid, alwaysAncestor, testParent>::type>));
+		EXPECT_TRUE((std::is_same_v<GraphRoot, typename least_common_ancestor<GraphLeaf, GraphRoot, alwaysAncestor, testParent>::type>));
+		EXPECT_TRUE((std::is_same_v<GraphLeaf, typename least_common_ancestor<GraphLeaf, GraphLeaf, alwaysAncestor, testParent>::type>));
+	}
+
 	TEST_F(FrameOfReferenceTest, least_common_cartesian_ancestor)
 	{
 		EXPECT_TRUE((std::is_same<ECEFFrame<horizontalDatums::ITRF2008>, typename coordinates::traits::least_common_cartesian_ancestor<Geodetic3DFrame<datums::NAD83>, Geodetic3DFrame<datums::WGS84_G1674>>::type>::value));
@@ -402,6 +432,58 @@ namespace
 		EXPECT_NEAR(0.0, std::get<2>(result4).to<double>(), 1.0e-8);
 	}
 
+	TEST_F(FrameConversionTest, polarAxisAndCentre)
+	{
+		// Supply XYZ directly. Forward conversion of 90 degrees can retain a small horizontal radius.
+		const auto b = ellipsoids::WGS84::b();
+		for (const auto sign : {-1.0, 1.0})
+		{
+			for (const auto height : {-25_m, 0_m, 100_m})
+			{
+				const auto [lat, lon, h] = LLA(ECEF(-0.0_m, 0_m, sign * (b + height))).point();
+				EXPECT_UNITS_EQ(sign * 90_deg, lat);
+				EXPECT_UNITS_EQ(0_deg, lon);
+				EXPECT_UNITS_NEAR(height, h, 1.0e-8_m);
+			}
+		}
+
+		const auto [lat, lon, h] = LLA(ECEF(0_m, -0.0_m, 0_m)).point();
+		EXPECT_UNITS_EQ(0_deg, lat);
+		EXPECT_UNITS_EQ(0_deg, lon);
+		EXPECT_UNITS_EQ(-ellipsoids::WGS84::a(), h);
+	}
+
+	TEST_F(FrameConversionTest, deepInteriorReturnsAValidNormal)
+	{
+		// Several normals can intersect. Require the same hemisphere and the original XYZ.
+		for (const auto z : {-10000_m, 10000_m})
+		{
+			const ECEF xyz(20000_m, 0_m, z);
+			const LLA geo(xyz);
+			EXPECT_EQ(z < 0_m, std::get<0>(geo.point()) < 0_deg);
+			EXPECT_UNITS_LE(abs(std::get<0>(geo.point())), 90_deg);
+			const ECEF back(geo);
+			EXPECT_UNITS_NEAR(xyz.x(), back.x(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(xyz.y(), back.y(), 1.0e-8_m);
+			EXPECT_UNITS_NEAR(xyz.z(), back.z(), 1.0e-8_m);
+		}
+	}
+
+	TEST_F(FrameConversionTest, nearPolarAndHighAltitudeHeight)
+	{
+		for (const auto latitude : {-89.99999999_deg, -45_deg, 45_deg, 89.99999999_deg})
+		{
+			for (const auto altitude : {-100_m, 100_m, 35786000_m})
+			{
+				const ECEF point(LLA(latitude, 135_deg, altitude));
+				const auto [lat, lon, h] = LLA(point).point();
+				EXPECT_UNITS_NEAR(latitude, lat, 1.0e-12_deg);
+				EXPECT_UNITS_NEAR(135_deg, lon, 1.0e-12_deg);
+				EXPECT_UNITS_NEAR(altitude, h, 1.0e-7_m);
+			}
+		}
+	}
+
 	TEST_F(FrameConversionTest, WGS84_to_NAD83)
 	{
 		// Datum conversions
@@ -513,7 +595,9 @@ namespace
 		auto origin = std::tuple(42.459284_deg, -71.268002_deg, 50_m);
 		auto origin2 = std::tuple(42.459284_deg, -71.268002_deg, 50000_m);	// boston @ 50km
 
-		auto test1 = CartesianTuple(1513460.90425574_m, -4463118.57366578_m, 4283412.81104103_m);
+		// WGS84 at the origin above, evaluated independently with 18-place fixed-point
+		// arithmetic. Rounding each input to 8 decimal places can shift Up by over 5 nm.
+		auto test1 = CartesianTuple(1513460.9042557396_m, -4463118.573665777_m, 4283412.811041027_m);
 		auto test2 = CartesianTuple(-6161359.99808944_m, 1339960.38688495_m, 960697.380382177_m);
 		auto test3 = CartesianTuple(5027491.76199413_m, 1672214.28779206_m, -3540753.52360714_m);
 		auto test4 = CartesianTuple(4852527.699157_m, -315443.985333514_m, 4113401.13079431_m);

@@ -37,12 +37,15 @@
 #pragma once
 
 #include <gtest/gtest.h>
+#include <units/core.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <ostream>
 #include <type_traits>
+#include <utility>
 
 namespace gtest_units
 {
@@ -71,24 +74,44 @@ namespace gtest_units
         }
     }
 
-    template <class T>
-    using decay_t = std::remove_cv_t<std::remove_reference_t<T>>;
+    //----------------------------------------------------------------------------------------------
+    // Unwrap a `units::kind<>` to its underlying plain unit; a plain unit passes through unchanged. A kind
+    // exposes `unit_type` and `to<PlainUnit>()`, so this drops the tag without touching the value. Once both
+    // operands are plain units, the strongly-typed comparison/subtraction below reconciles differing units
+    // (km vs m) natively -- so a tagged accessor compares correctly against a plain-unit literal.
+    //----------------------------------------------------------------------------------------------
+    template <class U>
+    constexpr auto as_plain(const U& u)
+    {
+        if constexpr (requires { typename U::unit_type; u.template to<typename U::unit_type>(); })
+            return u.template to<typename U::unit_type>();
+        else
+            return u;
+    }
 
-    template <class A, class B>
-    using common_units_t = decay_t<decltype(std::declval<A>() - std::declval<B>())>;
+    template <class U>
+    using plain_t = decltype(as_plain(std::declval<const U&>()));
+
+    // Ordering / equality: unwrap any kind to its plain unit, then use the strongly-typed operator so units
+    // reconcile natively (a plain-vs-plain comparison is unchanged from the original behavior).
+    template <class A, class B> constexpr bool scalar_eq(const A& a, const B& b) { return as_plain(a) == as_plain(b); }
+    template <class A, class B> constexpr bool scalar_lt(const A& a, const B& b) { return as_plain(a) <  as_plain(b); }
+    template <class A, class B> constexpr bool scalar_le(const A& a, const B& b) { return as_plain(a) <= as_plain(b); }
+    template <class A, class B> constexpr bool scalar_gt(const A& a, const B& b) { return as_plain(a) >  as_plain(b); }
+    template <class A, class B> constexpr bool scalar_ge(const A& a, const B& b) { return as_plain(a) >= as_plain(b); }
 
     //----------------------------------------------------------------------------------------------
     // Assertion helpers (gtest predicate formatters)
     //----------------------------------------------------------------------------------------------
 
-    // Exact equality (uses operator==)
+    // Exact equality (scalar magnitudes, so a tagged kind compares against its plain unit)
     template <class A, class B>
     ::testing::AssertionResult UnitsEq(const char* a_expr,
                                        const char* b_expr,
                                        const A& a,
                                        const B& b)
     {
-        if (a == b) return ::testing::AssertionSuccess();
+        if (scalar_eq(a, b)) return ::testing::AssertionSuccess();
 
         return ::testing::AssertionFailure()
             << "Expected equality:\n"
@@ -104,7 +127,7 @@ namespace gtest_units
                                        const A& a,
                                        const B& b)
     {
-        if (a < b) return ::testing::AssertionSuccess();
+        if (scalar_lt(a, b)) return ::testing::AssertionSuccess();
 
         return ::testing::AssertionFailure()
             << "Expected:\n"
@@ -119,7 +142,7 @@ namespace gtest_units
                                        const A& a,
                                        const B& b)
     {
-        if (a <= b) return ::testing::AssertionSuccess();
+        if (scalar_le(a, b)) return ::testing::AssertionSuccess();
 
         return ::testing::AssertionFailure()
             << "Expected:\n"
@@ -134,7 +157,7 @@ namespace gtest_units
                                        const A& a,
                                        const B& b)
     {
-        if (a > b) return ::testing::AssertionSuccess();
+        if (scalar_gt(a, b)) return ::testing::AssertionSuccess();
 
         return ::testing::AssertionFailure()
             << "Expected:\n"
@@ -149,7 +172,7 @@ namespace gtest_units
                                        const A& a,
                                        const B& b)
     {
-        if (a >= b) return ::testing::AssertionSuccess();
+        if (scalar_ge(a, b)) return ::testing::AssertionSuccess();
 
         return ::testing::AssertionFailure()
             << "Expected:\n"
@@ -160,6 +183,8 @@ namespace gtest_units
 
     // Absolute tolerance near: |a - b| <= tol (tol is a unit type)
     template <class A, class B, class Tol>
+        requires (units::same_dimension<plain_t<A>, plain_t<B>> &&
+                  units::same_dimension<plain_t<A>, plain_t<Tol>>)
     ::testing::AssertionResult UnitsNearAbs(const char* a_expr,
                                             const char* b_expr,
                                             const char* tol_expr,
@@ -167,11 +192,9 @@ namespace gtest_units
                                             const B& b,
                                             const Tol& tol)
     {
-        using D = common_units_t<A, B>;
-
-        const D diff_units = (a - b);
-        const auto diff = std::abs(scalar_value(diff_units));
-        const auto t = std::abs(scalar_value(tol));
+        // Keep both quantities typed so the comparison reconciles the tolerance's scale.
+        const auto diff = units::fabs(as_plain(a) - as_plain(b));
+        const auto t = units::fabs(as_plain(tol));
 
         if (diff <= t) return ::testing::AssertionSuccess();
 
@@ -180,14 +203,14 @@ namespace gtest_units
             << "  |" << a_expr << " - " << b_expr << "| <= " << tol_expr << "\n"
             << "  " << a_expr << " = " << a << "\n"
             << "  " << b_expr << " = " << b << "\n"
-            << "  (" << a_expr << " - " << b_expr << ") = " << diff_units << "\n"
-            << "  |diff| (scalar) = " << diff << "\n"
-            << "  tol   (scalar)  = " << t << "\n";
+            << "  |diff| = " << diff << "\n"
+            << "  tol    = " << t << "\n";
     }
 
     // Relative tolerance near: |a - b| <= rel_tol * max(|a|, |b|, 1)
     // rel_tol is dimensionless scalar (double).
     template <class A, class B>
+        requires (units::same_dimension<plain_t<A>, plain_t<B>>)
     ::testing::AssertionResult UnitsNearRel(const char* a_expr,
                                             const char* b_expr,
                                             const char* rtol_expr,
@@ -195,13 +218,12 @@ namespace gtest_units
                                             const B& b,
                                             double rel_tol)
     {
-        using D = common_units_t<A, B>;
-
-        const D diff_units = (a - b);
-        const auto diff = std::abs(scalar_value(diff_units));
-
-        const auto a_s = std::abs(scalar_value(a));
-        const auto b_s = std::abs(scalar_value(b));
+        using Common = std::common_type_t<plain_t<A>, plain_t<B>>;
+        const Common lhs(as_plain(a));
+        const Common rhs(as_plain(b));
+        const auto a_s = std::abs(scalar_value(lhs));
+        const auto b_s = std::abs(scalar_value(rhs));
+        const auto diff = std::abs(scalar_value(lhs - rhs));
 
         // Scale: max(|a|, |b|, 1) — the "1" avoids division-by-zero style blowups near zero.
         const auto scale = std::max({a_s, b_s, 1.0});
@@ -215,7 +237,6 @@ namespace gtest_units
             << a_expr << "|, |" << b_expr << "|, 1)\n"
             << "  " << a_expr << " = " << a << "\n"
             << "  " << b_expr << " = " << b << "\n"
-            << "  (" << a_expr << " - " << b_expr << ") = " << diff_units << "\n"
             << "  |diff| (scalar) = " << diff << "\n"
             << "  scale (scalar)  = " << scale << "\n"
             << "  rel_tol         = " << rel_tol << "\n"
@@ -248,11 +269,11 @@ namespace gtest_units
 #define EXPECT_UNITS_NEAR(a, b, tol) EXPECT_PRED_FORMAT3(::gtest_units::UnitsNearAbs, (a), (b), (tol))
 #define ASSERT_UNITS_NEAR(a, b, tol) ASSERT_PRED_FORMAT3(::gtest_units::UnitsNearAbs, (a), (b), (tol))
 
-// Relative tolerance near (dimensionless scalar tolerance)
+// Implicit conversion to double accepts scalars and rejects dimensioned tolerances.
 #define EXPECT_UNITS_REL_NEAR(a, b, rel_tol) \
-    EXPECT_PRED_FORMAT3(::gtest_units::UnitsNearRel, (a), (b), static_cast<double>(rel_tol))
+    EXPECT_PRED_FORMAT3(::gtest_units::UnitsNearRel, (a), (b), (rel_tol))
 
 #define ASSERT_UNITS_REL_NEAR(a, b, rel_tol) \
-    ASSERT_PRED_FORMAT3(::gtest_units::UnitsNearRel, (a), (b), static_cast<double>(rel_tol))
+    ASSERT_PRED_FORMAT3(::gtest_units::UnitsNearRel, (a), (b), (rel_tol))
 
 #endif //COORD_GTEST_UNITS_H

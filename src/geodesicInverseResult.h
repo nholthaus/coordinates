@@ -36,6 +36,9 @@
 
 #include <units.h>
 
+#include "angles.h"
+#include "ranges.h"
+
 inline namespace coordinates
 {
 	//	----------------------------------------------------------------------------
@@ -58,9 +61,9 @@ inline namespace coordinates
 		 * @details		Constructs a zero-valued result.
 		 */
 		explicit constexpr GeodesicInverseResult()
-		    : m_distance(0.0_m)
-		    , m_initialBearing(0.0_deg)
-		    , m_finalBearing(0.0_deg)
+		    : m_distance(0.0)
+		    , m_initialBearing(0.0)
+		    , m_finalBearing(0.0)
 		{
 		}
 
@@ -70,11 +73,14 @@ inline namespace coordinates
 		 * @param[in]	distance			Surface distance between points.
 		 * @param[in]	initialBearing		Forward azimuth at point 1.
 		 * @param[in]	finalBearing		Forward azimuth at point 2.
+		 * @param[in]	usedSphericalFallback	True for a spherical approximation after an inverse iteration failed.
 		 */
-		explicit constexpr GeodesicInverseResult(const meters<> distance, const degrees<> initialBearing, const degrees<> finalBearing)
+		explicit constexpr GeodesicInverseResult(const units::length::meters<> distance, const units::angle::degrees<> initialBearing, const units::angle::degrees<> finalBearing,
+		                                         const bool usedSphericalFallback = false)
 		    : m_distance(distance)
 		    , m_initialBearing(initialBearing)
 		    , m_finalBearing(finalBearing)
+		    , m_usedSphericalFallback(usedSphericalFallback)
 		{
 		}
 
@@ -87,33 +93,40 @@ inline namespace coordinates
 		 * @brief		Returns the surface distance.
 		 * @return		Surface distance between the two points.
 		 */
-		constexpr meters<> distance() const
+		constexpr ranges::Geodesic distance() const
 		{
-			return m_distance;
+			return ranges::Geodesic(m_distance);
 		}
 
 		/**
 		 * @brief		Returns the forward azimuth at point 1.
 		 * @return		Initial bearing at the first point, normalized to [0, 360).
 		 */
-		constexpr degrees<> initialBearing() const
+		constexpr angles::Azimuth initialBearing() const
 		{
-			return m_initialBearing;
+			return angles::Azimuth(m_initialBearing);
 		}
 
 		/**
 		 * @brief		Returns the forward azimuth at point 2.
 		 * @return		Final bearing at the second point, normalized to [0, 360).
 		 */
-		constexpr degrees<> finalBearing() const
+		constexpr angles::Azimuth finalBearing() const
 		{
-			return m_finalBearing;
+			return angles::Azimuth(m_finalBearing);
+		}
+
+		/// @brief True when the ellipsoidal inverse did not converge and a sphere was used instead.
+		[[nodiscard]] constexpr bool usedSphericalFallback() const noexcept
+		{
+			return m_usedSphericalFallback;
 		}
 
 	private:
-		meters<> m_distance;
-		degrees<> m_initialBearing;
-		degrees<> m_finalBearing;
+		units::length::meters<> m_distance;
+		units::angle::degrees<> m_initialBearing;
+		units::angle::degrees<> m_finalBearing;
+		bool m_usedSphericalFallback = false;
 	};
 }
 

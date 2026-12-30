@@ -42,11 +42,13 @@
 
 #include "abstractTileManager.h"
 #include "dtedTile.h"
+#include "terrainResult.h"
 
 #include <cache.h>
 
 #include <filesystem>
 #include <list>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -57,22 +59,16 @@ inline namespace coordinates
 		//	----------------------------------------------------------------------------
 		//	CLASS		DTEDTileManager
 		//  ----------------------------------------------------------------------------
-		///	@brief		Tile manager standard tiles.
-		///	@details	This tile manager can support any type of tiles which are:\n\n
-		///				1) Derived from the `AbstractTile` interface.\n
-		///				2) Are default constructible.\n
-		///				3) Are rectangular.\n
-		///				4) Are all the same size (height/width)\n\n
-		///				DTED is an example of tiled data which meets all of these criteria.
+		///	@brief		Indexes a directory of one-degree DTED tiles and caches them on demand.
 		///
 		//  ----------------------------------------------------------------------------
 		class DTEDTileManager : public AbstractTileManager
 		{
 		public:
-			typedef std::list<std::pair<size_t, size_t>> list_type;
-			typedef list_type::iterator                  iterator_type;
-			typedef list_type::const_iterator            const_iterator_type;
-			typedef DTEDTile                             tile_type;
+			using list_type           = std::list<std::pair<size_t, size_t>>;
+			using iterator_type       = list_type::iterator;
+			using const_iterator_type = list_type::const_iterator;
+			using tile_type           = DTEDTile;
 
 			struct tileRecord
 			{
@@ -84,6 +80,7 @@ inline namespace coordinates
 
 		public:
 			static DTEDTileManager& instance();
+			explicit DTEDTileManager(const std::filesystem::path& root);
 			DTEDTileManager(const DTEDTileManager&) = delete;
 			DTEDTileManager(DTEDTileManager&&)      = delete;
 			~DTEDTileManager() override;
@@ -91,8 +88,12 @@ inline namespace coordinates
 			bool exists(const units::degrees<>& latitude, const units::degrees<>& longitude) const override;
 			bool isLoaded(const units::degrees<>& latitude, const units::degrees<>& longitude) const override;
 
+			/// Returns the measured height or the reason it is unavailable. Zero is a valid height.
+			[[nodiscard]] TerrainResult<units::meters<>> sample(const units::degrees<>& latitude, const units::degrees<>& longitude) const;
+			/// Legacy API. Returns zero outside coverage and throws TerrainException for other failures.
 			units::meters<> elevation(const units::degrees<>& latitude, const units::degrees<>& longitude) const override;
-			AbstractTile*   tile(const units::degrees<>& latitude, const units::degrees<>& longitude) const override;
+			/// Borrowed pointer. Exclude concurrent access and eviction while using it. Prefer sample() for heights.
+			AbstractTile* tile(const units::degrees<>& latitude, const units::degrees<>& longitude) const override;
 
 			void   setTileLimit(size_t limit) override;
 			size_t tileLimit() const override;
@@ -109,14 +110,22 @@ inline namespace coordinates
 		private:
 			explicit DTEDTileManager();
 
-			static size_t indexFromLatLon(units::degrees<> latitude, units::degrees<> longitude);
+			struct Cell
+			{
+				size_t           index;
+				units::degrees<> longitude;
+			};
+
+			TerrainResult<Cell> cellAt(units::degrees<> latitude, units::degrees<> longitude) const;
+			DTEDTile& cachedTile(size_t index) const;    ///< Caller holds m_cacheMutex.
+			mutable std::mutex m_cacheMutex;
 
 		protected:
 			//----------------------------------
 			//	PROTECTED MEMBERS
 			//----------------------------------
 
-			mutable std::vector<tileRecord> m_tileGrid;
+			std::vector<tileRecord>         m_tileGrid;
 			mutable Cache<size_t, DTEDTile> m_tileCache;
 			size_t                          m_numTiles;    ///< Number of tiles found on disc by the tile manager recursive directory search.
 		};

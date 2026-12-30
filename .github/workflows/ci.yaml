@@ -5,14 +5,25 @@ on:
   pull_request:
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Primary build/test matrix.
+  #
+  # Preserves the original three compiler entries (windows-msvc, ubuntu-gcc,
+  # ubuntu-clang-19) and multiplies them across Release and Debug.
+  # -DCOORDINATES_WARNINGS_AS_ERRORS=ON turns on warnings-as-errors on this
+  # project's own targets only (applied via target_compile_options, so compiler
+  # defaults such as MSVC /EHsc are preserved and third-party headers like units
+  # are not held to our warning level). Downstream consumers are unaffected.
+  # ---------------------------------------------------------------------------
   test:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.name }} (${{ matrix.config }})
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
+          # --- Release ---
           - name: windows-msvc
             os: windows-latest
             c_compiler: cl
@@ -31,6 +42,25 @@ jobs:
             cxx_compiler: clang++-19
             config: Release
 
+          # --- Debug ---
+          - name: windows-msvc
+            os: windows-latest
+            c_compiler: cl
+            cxx_compiler: cl
+            config: Debug
+
+          - name: ubuntu-gcc
+            os: ubuntu-latest
+            c_compiler: gcc
+            cxx_compiler: g++
+            config: Debug
+
+          - name: ubuntu-clang-19
+            os: ubuntu-latest
+            c_compiler: clang-19
+            cxx_compiler: clang++-19
+            config: Debug
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,6 +77,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-19 clang-tools-19 llvm-19-tools ninja-build
 
+      # Exercise the optional reader with real GDAL, keeping the other builds independent of it.
+      - name: Install GeoTIFF support
+        if: matrix.name == 'ubuntu-gcc' && matrix.config == 'Release'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgdal-dev
+          echo "GEOTIFF=ON" >> "$GITHUB_ENV"
+
       # Required when using cl.exe with Ninja on windows
       - name: Setup MSVC dev cmd
         if: matrix.name == 'windows-msvc'
@@ -58,16 +96,243 @@ jobs:
           cmake -S . -B build \
             -G "Ninja" \
             -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
+            -DCOORDINATES_ENABLE_GEOTIFF="${GEOTIFF:-OFF}" \
+            -DCMAKE_VERIFY_INTERFACE_HEADER_SETS=${{ matrix.name == 'ubuntu-clang-19' && matrix.config == 'Release' && 'ON' || 'OFF' }} \
             -DBUILD_TESTING=ON \
             -DCMAKE_C_COMPILER=${{ matrix.c_compiler }} \
-            -DCMAKE_CXX_COMPILER=${{ matrix.cxx_compiler }}
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx_compiler }} \
+            -DCOORDINATES_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         shell: bash
         run: |
           cmake --build build --config ${{ matrix.config }} --parallel
 
+      - name: Compile each public header by itself
+        if: matrix.name == 'ubuntu-clang-19' && matrix.config == 'Release'
+        run: cmake --build build --target coordinates_verify_interface_header_sets --parallel
+
       - name: Test
         shell: bash
         run: |
           ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+
+  # ---------------------------------------------------------------------------
+  # AddressSanitizer + UndefinedBehaviorSanitizer build.
+  #
+  # A standalone job (not a matrix row) so the sanitizer flags never bleed into
+  # the primary matrix. Sanitizer flags are applied to both the compile and the
+  # link/exe stages so the instrumented runtime is pulled in correctly.
+  # ---------------------------------------------------------------------------
+  asan-ubsan:
+    name: asan-ubsan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup CMake
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: ">=3.28.0"
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build \
+            -G "Ninja" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        shell: bash
+        run: |
+          cmake --build build --parallel
+
+      - name: Test
+        shell: bash
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ctest --test-dir build --output-on-failure
+
+  # ---------------------------------------------------------------------------
+  # Eigen-interoperability build.
+  #
+  # Proves the opt-in Eigen seam (vector3.h's toEigen()/fromEigen(), guarded by
+  # __has_include(<Eigen/Core>)) compiles and its tests pass when Eigen IS
+  # present -- the counterpart to the primary matrix, which builds WITHOUT Eigen
+  # and exercises the seam's absence. Eigen is put on the include path via
+  # CMAKE_CXX_FLAGS so __has_include(<Eigen/Core>) fires and VECTOR3_HAS_EIGEN
+  # activates; the eigen-only tests then run under ctest.
+  # ---------------------------------------------------------------------------
+  eigen-interop:
+    name: eigen-interop
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup CMake
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: ">=3.28.0"
+
+      - name: Install toolchain and Eigen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libeigen3-dev
+
+      - name: Configure (with Eigen on the include path)
+        shell: bash
+        run: |
+          cmake -S . -B build \
+            -G "Ninja" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCOORDINATES_WARNINGS_AS_ERRORS=ON \
+            -DCMAKE_CXX_FLAGS="-I/usr/include/eigen3"
+
+      - name: Build
+        shell: bash
+        run: |
+          cmake --build build --parallel
+
+      - name: Test
+        shell: bash
+        run: |
+          ctest --test-dir build --output-on-failure
+
+  # ---------------------------------------------------------------------------
+  # Feature-toggle build.
+  #
+  # Compile the umbrella header and install the library with all data sources off.
+  # ---------------------------------------------------------------------------
+  feature-toggles:
+    name: feature-toggles
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup CMake
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: ">=3.28.0"
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build \
+            -G "Ninja" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCOORDINATES_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCOORDINATES_ENABLE_DTED=OFF \
+            -DCOORDINATES_ENABLE_GEOIDS=OFF
+
+      - name: Build and install library (features off)
+        shell: bash
+        run: |
+          cmake --build build --parallel
+          cmake --install build --prefix "$PWD/_install"
+
+      - name: Build and run the installed consumer
+        shell: bash
+        run: |
+          cmake -S test/consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build consumer-build --parallel
+          ./consumer-build/consumer
+
+  # ---------------------------------------------------------------------------
+  # Install-smoke consumer build.
+  #
+  # units must be findable by the consumer too: coordinatesConfig.cmake calls
+  # find_dependency(units 3.6.1 CONFIG). We install units into the same prefix
+  # up front so both coordinates' build and the consumer's find_package resolve
+  # it from CMAKE_PREFIX_PATH (no FetchContent needed downstream).
+  # ---------------------------------------------------------------------------
+  install-smoke:
+    name: install-smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup CMake
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: ">=3.28.0"
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build git
+
+      # Build + install the units dependency (v3.6.1, the same tag the repo's
+      # FetchContent fallback pins) into the shared prefix so find_package(units)
+      # resolves for both the coordinates build and the consumer.
+      - name: Build and install units
+        shell: bash
+        run: |
+          git clone --depth 1 --branch v3.6.1 https://github.com/nholthaus/units.git units-src
+          cmake -S units-src -B units-build \
+            -G "Ninja" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUNITS_BUILD_TESTS=OFF \
+            -DUNITS_BUILD_DOCS=OFF
+          cmake --build units-build --parallel
+          cmake --install units-build --prefix "$PWD/_install"
+
+      - name: Configure and build coordinates
+        shell: bash
+        run: |
+          cmake -S . -B build \
+            -G "Ninja" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DCOORDINATES_BUILD_TESTS=OFF \
+            -DCOORDINATES_FETCH_DEPS=OFF \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build build --parallel
+
+      - name: Install coordinates
+        shell: bash
+        run: |
+          cmake --install build --prefix "$PWD/_install"
+
+      - name: Build and run the installed consumer
+        shell: bash
+        run: |
+          cmake -S test/consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build consumer-build --parallel
+          ./consumer-build/consumer

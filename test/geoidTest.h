@@ -36,6 +36,7 @@
 
 #include <geoid.h>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 
 using namespace coordinates;
@@ -152,6 +153,24 @@ TEST_F(GeoidTest, GEOID12A)
     EXPECT_UNITS_NEAR(-35.105_m, LosAngeles, 1_mm);// Los Angeles
     EXPECT_UNITS_NEAR(-32.518_m, SanFrancisco, 1_mm);// San Francisco
     EXPECT_UNITS_NEAR(-22.832_m, Portland, 1_mm); // Portland
+}
+
+TEST_F(GeoidTest, usggOutOfBoundsIdentifiesModel)
+{
+    const auto check = [](degrees<> lat, degrees<> lon)
+    {
+        try
+        {
+            geoids::USGG2012::undulation(lat, lon);
+            FAIL() << "Expected a USGG2012 coverage error";
+        }
+        catch (const std::runtime_error& error)
+        {
+            EXPECT_TRUE(std::string_view(error.what()).contains("USGG2012"));
+        }
+    };
+    check(23_deg, -90_deg);
+    check(42_deg, -59_deg);
 }
 
 TEST_F(GeoidTest, USGG2012)

@@ -44,11 +44,38 @@
 #include "datum.h"
 #include "topography.h"
 #include "dtedTileManager.h"
+#include "terrain.h"
+
+#include <memory>
 
 inline namespace coordinates
 {
 	inline namespace topography
 	{
+		/// A directory of DTED tiles in the library's WGS84_G1674 / EGM96 convention.
+		/// The caller selects a compatible dataset. DTED alone does not establish bare ground.
+		class DTEDTiles
+		{
+		public:
+			using reading = Elevation<horizontalDatums::WGS84_G1674, geoids::EGM96, TerrainSurface::Unspecified>;
+
+			explicit DTEDTiles(const std::filesystem::path& root)
+			    : m_tiles(std::make_shared<DTEDTileManager>(root))
+			{
+			}
+
+			[[nodiscard]] TerrainResult<reading> sample(angles::Latitude lat, angles::Longitude lon) const
+			{
+				const auto height = m_tiles->sample(lat.to<degrees<>>(), lon.to<degrees<>>());
+				if (!height)
+					return std::unexpected(height.error());
+				return reading{*height};
+			}
+
+		private:
+			std::shared_ptr<const DTEDTileManager> m_tiles;
+		};
+
 		//	----------------------------------------------------------------------------
 		//	CLASS		DTED
 		//  ----------------------------------------------------------------------------
@@ -60,12 +87,27 @@ inline namespace coordinates
 		class DTED : public Topography<geoids::EGM96>
 		{
 		public:
-			static meters<> orthometricHeight(const degrees<>& latitude, const degrees<>& longitude)
+			static heights::Orthometric orthometricHeight(const degrees<>& latitude, const degrees<>& longitude)
 			{
-				return DTEDTileManager::instance().elevation(latitude, longitude);
+				return heights::Orthometric(terrainDetail::valueOrThrow(DTEDTileManager::instance().sample(latitude, longitude)));
 			}
 		};
 	}
+
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+	/// The default is restricted to DTED's horizontal reference. Explicit datasets bypass the singleton.
+	template<>
+	struct terrainDetail::DefaultSource<horizontalDatums::WGS84_G1674>
+	{
+		[[nodiscard]] TerrainResult<DTEDTiles::reading> sample(angles::Latitude lat, angles::Longitude lon) const
+		{
+			const auto height = DTEDTileManager::instance().sample(lat.to<degrees<>>(), lon.to<degrees<>>());
+			if (!height)
+				return std::unexpected(height.error());
+			return DTEDTiles::reading{*height};
+		}
+	};
+#endif
 
 	inline namespace datums
 	{

@@ -34,6 +34,7 @@
 //	INCLUDES
 //------------------------
 
+#include <limits>
 #include <type_traits>
 #include <units.h>
 #include <utility>
@@ -41,9 +42,12 @@
 #include "coordinate_traits.h"
 #include "datum.h"
 #include "horizontalDatum.h"
+#include "vector3.h"
 
 inline namespace coordinates
 {
+	using namespace units;
+
 	//----------------------------------
 	//	BASE FRAME TYPE
 	//----------------------------------
@@ -59,16 +63,17 @@ inline namespace coordinates
 	template<class Datum, class Base, class Tuple>
 	struct frameOfReference
 	{
-		typedef Datum datum_type;
-		typedef Base  base_frame_type;
-		typedef Tuple tuple_type;    // tuple type that the frame can conver from
+		using datum_type      = Datum;
+		using base_frame_type = Base;
+		using tuple_type      = Tuple;    // tuple type that the frame can conver from
 	};
 
 	//----------------------------------
 	//	TYPEDEFS
 	//----------------------------------
 
-	using CartesianTuple   = std::tuple<meters<>, meters<>, meters<>>;
+	// `CartesianTuple` (a `Vector3<meters<>>`) and `CartesianVector` come from vector3.h. The spherical and
+	// orientation tuples remain plain `std::tuple` -- they are heterogeneous (angle, angle, length), not vectors.
 	using SphericalTuple   = std::tuple<degrees<>, degrees<>, meters<>>;
 	using OrientationTuple = std::tuple<degrees<>, degrees<>, degrees<>>;
 
@@ -87,37 +92,37 @@ inline namespace coordinates
 	 */
 	struct FrameData
 	{
-		FrameData()
+		constexpr FrameData()
 		    : origin(0.0_deg, 0.0_deg, 0.0_m)
 		    , orientation(0.0_deg, 0.0_deg, 0.0_deg)
 		    , date(0) {};
 
-		FrameData(SphericalTuple origin)
+		constexpr FrameData(SphericalTuple origin)
 		    : origin(std::move(origin))
 		    , orientation(0.0_deg, 0.0_deg, 0.0_deg)
 		    , date(0) {};
 
-		FrameData(OrientationTuple orientation)
+		constexpr FrameData(OrientationTuple orientation)
 		    : origin(0.0_deg, 0.0_deg, 0.0_m)
 		    , orientation(std::move(orientation))
 		    , date(0) {};
 
-		FrameData(years<> date)
+		constexpr FrameData(years<> date)
 		    : origin(0.0_deg, 0.0_deg, 0.0_m)
 		    , orientation(0.0_deg, 0.0_deg, 0.0_deg)
 		    , date(date) {};
 
-		FrameData(SphericalTuple origin, OrientationTuple orientation)
+		constexpr FrameData(SphericalTuple origin, OrientationTuple orientation)
 		    : origin(std::move(origin))
 		    , orientation(std::move(orientation))
 		    , date(0) {};
 
-		FrameData(SphericalTuple origin, years<> date)
+		constexpr FrameData(SphericalTuple origin, years<> date)
 		    : origin(std::move(origin))
 		    , orientation(0.0_deg, 0.0_deg, 0.0_deg)
 		    , date(date) {};
 
-		FrameData(const SphericalTuple& origin, const OrientationTuple& orientation, years<> date)
+		constexpr FrameData(const SphericalTuple& origin, const OrientationTuple& orientation, years<> date)
 		    : origin(origin)
 		    , orientation(orientation)
 		    , date(date) {};
@@ -126,7 +131,7 @@ inline namespace coordinates
 		template<typename Angle0, typename Angle1, typename Length>
 		    requires(units::traits::is_angle_unit_v<std::remove_cvref_t<Angle0>> && units::traits::is_angle_unit_v<std::remove_cvref_t<Angle1>> &&
 		             units::traits::is_length_unit_v<std::remove_cvref_t<Length>>)
-		FrameData(const std::tuple<Angle0, Angle1, Length>& originIn)
+		constexpr FrameData(const std::tuple<Angle0, Angle1, Length>& originIn)
 		    : origin(std::get<0>(originIn), std::get<1>(originIn), std::get<2>(originIn))
 		    , orientation(0.0_deg, 0.0_deg, 0.0_deg)
 		    , date(0){};
@@ -136,10 +141,10 @@ inline namespace coordinates
 		years<>          date;           ///< Date of observation.
 	};
 
-	inline bool operator==(const FrameData& lhs, const FrameData& rhs)
+	constexpr bool operator==(const FrameData& lhs, const FrameData& rhs)
 	{ return (lhs.origin == rhs.origin && lhs.orientation == rhs.orientation && lhs.date == rhs.date); }
 
-	inline bool operator!=(const FrameData& lhs, const FrameData& rhs)
+	constexpr bool operator!=(const FrameData& lhs, const FrameData& rhs)
 	{ return !(lhs == rhs); }
 
 	inline std::ostream& operator<<(std::ostream& os, const FrameData& f)
@@ -162,7 +167,7 @@ inline namespace coordinates
 	//	ASSERT HELPER
 	//----------------------------------
 
-	inline void requireSameFrameData(const FrameData& lhs, const FrameData& rhs, const char* message)
+	constexpr void requireSameFrameData(const FrameData& lhs, const FrameData& rhs, const char* message)
 	{
 		if (!(lhs == rhs))
 			throw std::logic_error(message);
@@ -171,6 +176,25 @@ inline namespace coordinates
 	//----------------------------------
 	//	COORDINATE FRAMES OF REFERENCE
 	//----------------------------------
+
+	// The horizontal datum an ECEF frame is keyed on, whether `Datum` is a full 3-D datum (take its
+	// horizontal component) or already a horizontal-only datum (use it directly). An ECEF vector is a purely
+	// horizontal-datum quantity, so it accepts either and reduces to the horizontal datum. A full datum also
+	// satisfies `is_horizontal_datum`, so the full-datum case is discriminated by `is_datum` (which a
+	// horizontal-only datum does NOT satisfy), and the primary template is the horizontal-only identity.
+	template<class Datum>
+	struct ecef_horizontal_datum
+	{
+		using type = Datum;
+	};
+	template<class Datum>
+	    requires(coordinates::traits::is_datum<Datum>)
+	struct ecef_horizontal_datum<Datum>
+	{
+		using type = typename datum_traits<Datum>::horizontal_datum;
+	};
+	template<class Datum>
+	using ecef_horizontal_datum_t = typename ecef_horizontal_datum<Datum>::type;
 
 	inline namespace coordinateFrames
 	{
@@ -221,10 +245,10 @@ inline namespace coordinates
 			{
 				if (f.date != 0_yr)
 				{
-					return coordinates::inversePositionVectorTransform<HorizontalDatum>(p, f.date);
+					return inversePositionVectorTransform<HorizontalDatum>(p, f.date);
 				}
 				else
-					return coordinates::inversePositionVectorTransform<HorizontalDatum>(p);
+					return inversePositionVectorTransform<HorizontalDatum>(p);
 			}
 
 			/**
@@ -241,10 +265,10 @@ inline namespace coordinates
 			{
 				if (f.date != 0_yr)
 				{
-					return coordinates::positionVectorTransform<HorizontalDatum>(p, f.date);
+					return positionVectorTransform<HorizontalDatum>(p, f.date);
 				}
 
-				return coordinates::positionVectorTransform<HorizontalDatum>(p);
+				return positionVectorTransform<HorizontalDatum>(p);
 			}
 		};
 
@@ -310,21 +334,62 @@ inline namespace coordinates
 				auto b  = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::b();
 				auto e2 = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::e2();
 
-				auto epsilon = e2 / (1.0 - e2);
-				auto p       = sqrt(pow<2>(X) + pow<2>(Y));
-				auto q       = atan2((Z * a), (p * b));
+				// Longitude is arbitrary on the polar axis. At the centre choose the equatorial
+				// representation, which maps back to (0, 0, 0) with height -a.
+				if (X.raw() == 0 && Y.raw() == 0)
+				{
+					if (Z.raw() == 0)
+						return {0_deg, 0_deg, -a};
+					return {Z.raw() < 0 ? -90_deg : 90_deg, 0_deg, abs(Z) - b};
+				}
 
-				auto phi    = atan2((Z + epsilon * b * pow<3>(sin(q))), (p - e2 * a * pow<3>(cos(q))));
-				auto lambda = atan2(Y, X);
-				auto v      = a / sqrt(1.0 - e2 * pow<2>(sin(phi)));
-				auto h      = (p / (cos(phi))) - v;
+				const auto p = hypot(X, Y);
+				if (Z.raw() == 0)
+					return {0_deg, atan2(Y, X), p - a};
 
-				auto      lat_deg(phi);
-				degrees<> lon_deg(lambda);
+				const auto phi = latitude(p, Z, a, b, e2);
 
-				lon_deg = ((lon_deg > 180.0_deg) ? 180.0_deg - lon_deg : lon_deg);
+				// Use the better-conditioned component of the normal, including near either pole.
+				const auto s = sin(phi);
+				const auto c = cos(phi);
+				const auto v = a / sqrt(1.0 - e2 * pow<2>(s));
+				const auto h = abs(s) > abs(c) ? Z / s - v * (1.0 - e2) : p / c - v;
+				return {phi, atan2(Y, X), h};
+			}
 
-				return tuple_type(lat_deg, lon_deg, h);
+		private:
+			[[nodiscard]] static radians<> latitude(meters<> p, meters<> Z, meters<> a, meters<> b, dimensionless<> e2)
+			{
+				// Deep inside the ellipsoid the short surface approximation can select the wrong
+				// normal. Bracket the normal in the hemisphere of Z, where the residual changes sign.
+				if (p < a * 0.5 && abs(Z) < b * 0.5)
+				{
+					radians<> lo = 0_deg;
+					radians<> hi = 90_deg;
+					for (int i = 0; i <= std::numeric_limits<double>::digits; ++i)
+					{
+						const auto mid = (lo + hi) * 0.5;
+						const auto s   = sin(mid);
+						const auto c   = cos(mid);
+						const auto v   = a / sqrt(1.0 - e2 * pow<2>(s));
+						if (p * s < (abs(Z) + e2 * v * s) * c)
+							lo = mid;
+						else
+							hi = mid;
+					}
+					return Z.raw() < 0 ? -hi : hi;
+				}
+
+				// Refine the reduced latitude once for points far above the ellipsoid. Carry its
+				// sine and cosine as a normalized pair, avoiding a trig round trip at each step.
+				const auto normal = [&](meters<> z, meters<> r)
+				{
+					const auto d = hypot(z, r);
+					return std::pair{Z + e2 / (1.0 - e2) * b * pow<3>(z / d), p - e2 * a * pow<3>(r / d)};
+				};
+				const auto [z0, r0] = normal(Z, p * (b / a));
+				const auto [z1, r1] = normal(z0 * (b / a), r0);
+				return atan2(z1, r1);
 			}
 		};
 
@@ -346,7 +411,7 @@ inline namespace coordinates
 				auto lambda(std::get<1>(point));    // longitude
 				auto h(std::get<2>(point));         // height
 
-				h = coordinates::convertToEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(phi, lambda, h);
+				h = convertToEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(phi, lambda, h).template to<meters<>>();
 
 				return base_tuple_type(phi, lambda, h);
 			}
@@ -358,7 +423,7 @@ inline namespace coordinates
 				auto lambda(std::get<1>(point));    // longitude
 				auto h(std::get<2>(point));         // height
 
-				h = coordinates::convertFromEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(phi, lambda, h);
+				h = convertFromEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(phi, lambda, h).template to<meters<>>();
 
 				return tuple_type(phi, lambda, h);
 			}
@@ -368,60 +433,62 @@ inline namespace coordinates
 		 * @brief		East-North-Up frame of reference
 		 * @details
 		 */
-		template<class HorizontalDatum>
-		struct ENUFrame : frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>
+		template<class Datum>
+		struct ENUFrame : frameOfReference<Datum, ECEFFrame<ecef_horizontal_datum_t<Datum>>, CartesianTuple>
 		{
-			using tuple_type      = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>::tuple_type;
-			using base_tuple_type = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, CartesianTuple>::base_frame_type::tuple_type;
+			using tuple_type      = CartesianTuple;
+			using base_tuple_type = CartesianTuple;
 
-			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args... args)
+			/// A free vector changes basis without translating either endpoint.
+			/// https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
+			[[nodiscard]] static base_tuple_type rotateToECEF(const tuple_type& enu, const FrameData& f)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
+				const auto [E, N, U] = enu;
+				const auto phi       = std::get<0>(f.origin);
+				const auto lambda    = std::get<1>(f.origin);
+				const auto radial    = U * cos(phi) - N * sin(phi);
+				return {-E * sin(lambda) + radial * cos(lambda),
+				         E * cos(lambda) + radial * sin(lambda),
+				         N * cos(phi) + U * sin(phi)};
+			}
 
-				auto E = std::get<0>(point);
-				auto N = std::get<1>(point);
-				auto U = std::get<2>(point);
-
-				auto phi    = std::get<0>(f.origin);
-				auto lambda = std::get<1>(f.origin);
-
-				const CartesianTuple originECEF = Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin);
-				auto                 Xt         = std::get<0>(originECEF);
-				auto                 Yt         = std::get<1>(originECEF);
-				auto                 Zt         = std::get<2>(originECEF);
-
-				auto x = Xt + -E * sin(lambda) - N * sin(phi) * cos(lambda) + U * cos(phi) * cos(lambda);
-				auto y = Yt + E * cos(lambda) - N * sin(phi) * sin(lambda) + U * cos(phi) * sin(lambda);
-				auto z = Zt + N * cos(phi) + U * sin(phi);
-
-				return CartesianTuple(x, y, z);
+			/// Inverse rotation, the transpose of the ENU-to-ECEF basis.
+			[[nodiscard]] static tuple_type rotateFromECEF(const base_tuple_type& xyz, const FrameData& f)
+			{
+				const auto [X, Y, Z] = xyz;
+				const auto phi       = std::get<0>(f.origin);
+				const auto lambda    = std::get<1>(f.origin);
+				const auto radial    = X * cos(lambda) + Y * sin(lambda);
+				return {-X * sin(lambda) + Y * cos(lambda),
+				         Z * cos(phi) - radial * sin(phi),
+				         Z * sin(phi) + radial * cos(phi)};
 			}
 
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args... args)
+			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
+				return originECEF(f) + rotateToECEF(point, f);
+			}
 
-				auto X = std::get<0>(point);
-				auto Y = std::get<1>(point);
-				auto Z = std::get<2>(point);
+			template<class... Args>
+			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args...)
+			{
+				const auto origin = originECEF(f);
+				// Compare stored components before a fused multiply-subtract can retain a residual.
+				if (point.x().raw() == origin.x().raw() && point.y().raw() == origin.y().raw() && point.z().raw() == origin.z().raw())
+					return {};
+				return rotateFromECEF(point - origin, f);
+			}
 
-				auto phi    = std::get<0>(f.origin);
-				auto lambda = std::get<1>(f.origin);
-
-				CartesianTuple originECEF = Geodetic2DFrame<HorizontalDatum>::convertToBaseFrame(f.origin);
-				auto           Xt         = std::get<0>(originECEF);
-				auto           Yt         = std::get<1>(originECEF);
-				auto           Zt         = std::get<2>(originECEF);
-
-				auto E = -(X - Xt) * sin(lambda) + (Y - Yt) * cos(lambda);
-				auto N = -(X - Xt) * sin(phi) * cos(lambda) - (Y - Yt) * sin(phi) * sin(lambda) + (Z - Zt) * cos(phi);
-				auto U = (X - Xt) * cos(phi) * cos(lambda) + (Y - Yt) * cos(phi) * sin(lambda) + (Z - Zt) * sin(phi);
-
-				return CartesianTuple(E, N, U);
+		private:
+			/// Only the point translation needs an ellipsoid height. Keep the stored origin in its own datum.
+			[[nodiscard]] static base_tuple_type originECEF(const FrameData& f)
+			{
+				using Ellipsoidal = Geodetic2DFrame<ecef_horizontal_datum_t<Datum>>;
+				if constexpr (traits::is_datum<Datum>)
+					return Ellipsoidal::convertToBaseFrame(Geodetic3DFrame<Datum>::convertToBaseFrame(f.origin));
+				else
+					return Ellipsoidal::convertToBaseFrame(f.origin);
 			}
 		};
 
@@ -436,29 +503,27 @@ inline namespace coordinates
 			using base_tuple_type = frameOfReference<HorizontalDatum, ENUFrame<HorizontalDatum>, CartesianTuple>::base_frame_type::tuple_type;
 
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args... args)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
-
-				auto N = std::get<0>(point);
-				auto E = std::get<1>(point);
-				auto D = std::get<2>(point);
-
-				return CartesianTuple(E, N, -D);
+				const auto [north, east, down] = point;
+				return {east, north, -down};
 			}
 
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args... args)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& data, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
+				// Swapping north and east and reversing the vertical axis is its own inverse.
+				return convertToBaseFrame(point, data);
+			}
 
-				auto E = std::get<0>(point);
-				auto N = std::get<1>(point);
-				auto U = std::get<2>(point);
+			[[nodiscard]] static CartesianTuple rotateToECEF(const tuple_type& ned, const FrameData& f)
+			{
+				return ENUFrame<HorizontalDatum>::rotateToECEF(convertToBaseFrame(ned, f), f);
+			}
 
-				return CartesianTuple(N, E, -U);
+			[[nodiscard]] static tuple_type rotateFromECEF(const CartesianTuple& xyz, const FrameData& f)
+			{
+				return convertFromBaseFrame(ENUFrame<HorizontalDatum>::rotateFromECEF(xyz, f), f);
 			}
 		};
 
@@ -471,19 +536,12 @@ inline namespace coordinates
 		template<class HorizontalDatum>
 		struct AERFrame : frameOfReference<HorizontalDatum, NEDFrame<HorizontalDatum>, SphericalTuple>
 		{
-			using tuple_type      = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>::tuple_type;
-			using base_tuple_type = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>::base_frame_type::tuple_type;
+			using tuple_type      = SphericalTuple;
+			using base_tuple_type = typename NEDFrame<HorizontalDatum>::tuple_type;
 
-			/**
-			 * @brief		converts Az/El/Range to ECEF
-			 * @details
-			 * @param[in]	point	Point to convert in Azimuth, Elevation, Range format from the local
-			 *						horizontal plane of the observer.
-			 * @param[in]	f		frame data, which must include the geodetic origin of the 'observer'
-			 * @returns		equivalent ECEF coordinate
-			 */
+			/// Express a look angle and range in the observer's north, east and down axes.
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args...)
+			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
 			{
 				// source: http://gis.stackexchange.com/questions/58923/calculate-view-angle/
 
@@ -499,32 +557,21 @@ inline namespace coordinates
 				return base_tuple_type(n, e, d);
 			}
 
-			/**
-			 * @brief		converts ECEF coordinates (relative to an arbitrary observer) to azimuth, elevation,
-			 *				and range relative to the observers local NED frame.
-			 * @details
-			 * @param[in]	point	Point to convert as an ECEF tuple.
-			 * @param[in]	f		frame data, which must include the geodetic origin of the 'observer'
-			 * @returns		equivalent az/el/range from observer
-			 */
+			/// Azimuth runs clockwise from north. A vertical sightline has zero azimuth by convention.
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args...)
+			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...)
 			{
-				// source: http://mathworld.wolfram.com/SphericalCoordinates.html
+				const auto [north, east, down] = point;
+				const auto horizontal = hypot(north, east);
+				const auto range      = hypot(horizontal, down);
+				if (range == 0_m)
+					return {};
 
-				meters<> x = std::get<0>(point);
-				meters<> y = std::get<1>(point);
-				meters<> z = std::get<2>(point);
-
-				// calculate spherical coordinates
-				meters<>  range = sqrt(pow<2>(x) + pow<2>(y) + pow<2>(z));
-				degrees<> az    = atan2(y, x);
-				degrees<> el    = (range != 0_m) ? degrees(acos(z / range) - 90_deg) : 0_deg;
-
-				// positive az
-				az = az < 0.0_deg ? az + 360.0_deg : az;
-
-				return tuple_type(az, el, range);
+				degrees<> azimuth = horizontal == 0_m ? 0_deg : degrees<>(atan2(east, north));
+				if (azimuth < 0_deg)
+					azimuth += 360_deg;
+				// Retain small horizontal offsets even when down / range rounds to +/-1.
+				return {azimuth, degrees<>(atan2(-down, horizontal)), range};
 			}
 		};
 	}    // namespace coordinateFrames
@@ -550,7 +597,12 @@ inline namespace coordinates
 			};
 
 			template<class Frame>
-			struct frame_traits<Frame, std::void_t<typename Frame::base_frame_type, typename Frame::datum_type, typename Frame::tuple_type>>
+			    requires requires {
+				    typename Frame::base_frame_type;
+				    typename Frame::datum_type;
+				    typename Frame::tuple_type;
+			    }
+			struct frame_traits<Frame, void>
 			{
 				using base_frame_type = Frame::base_frame_type;
 				using datum_type      = Frame::datum_type;
@@ -588,9 +640,25 @@ inline namespace coordinates
 
 		/**
 		 * @brief		Trait which tests that a class has a `tuple_type` typedef which represents the type of data the frame converts from
+		 * @details		A frame's tuple type is either a heterogeneous `std::tuple` (spherical/orientation frames) or a
+		 *				`Vector3` (the Cartesian frames, whose points carry vector algebra); both are three-element and
+		 *				tuple-protocol-conforming, so either satisfies the frame concept.
 		 */
 		template<typename T, template<class> class Traits = frame_traits>
-		concept has_tuple_type = is_specialization_of<std::tuple, typename Traits<T>::tuple_type>::value;
+		concept has_tuple_type = is_specialization_of<std::tuple, typename Traits<T>::tuple_type>::value
+		                      || is_specialization_of<Vector3, typename Traits<T>::tuple_type>::value;
+
+		// A time-dependent edge can require explicit data without adding state to every point.
+		template<class Frame>
+		struct conversion_metadata { using type = FrameData; };
+
+		template<class Frame>
+		    requires requires { typename Frame::conversion_data; }
+		struct conversion_metadata<Frame> { using type = typename Frame::conversion_data; };
+
+		template<class Frame, class Data>
+		concept accepts_conversion_data = !requires { typename Frame::conversion_data; } ||
+		                                  std::same_as<std::remove_cvref_t<Data>, typename Frame::conversion_data>;
 
 		/**
 		 * @brief		Tests that a class has a `convertToBaseFrame` static function.
@@ -600,7 +668,7 @@ inline namespace coordinates
 		 * 				- is static
 		 */
 		template<class Frame>
-		concept has_convertToBaseFrame = requires(const typename frame_traits<Frame>::tuple_type& p, const FrameData& f) {
+		concept has_convertToBaseFrame = requires(const typename frame_traits<Frame>::tuple_type& p, const typename conversion_metadata<Frame>::type& f) {
 			{ Frame::convertToBaseFrame(p, f) } -> std::same_as<typename frame_traits<typename frame_traits<Frame>::base_frame_type>::tuple_type>;
 		};
 
@@ -613,7 +681,7 @@ inline namespace coordinates
 		 */
 		template<class Frame>
 		concept has_convertFromBaseFrame =
-		        requires(const typename frame_traits<typename frame_traits<Frame>::base_frame_type>::tuple_type& p, const FrameData& f) {
+		        requires(const typename frame_traits<typename frame_traits<Frame>::base_frame_type>::tuple_type& p, const typename conversion_metadata<Frame>::type& f) {
 			        { Frame::convertFromBaseFrame(p, f) } -> std::same_as<typename frame_traits<Frame>::tuple_type>;
 		        };
 
@@ -664,14 +732,14 @@ inline namespace coordinates
 		    requires(is_frame_of_reference<T>)
 		struct lowest_base_frame
 		{
-			typedef lowest_base_frame<typename frame_traits<T>::base_frame_type>::type type;
+			using type = typename lowest_base_frame<typename frame_traits<T>::base_frame_type>::type;
 		};
 
 		template<typename T>
 		    requires(is_frame_of_reference<T> && is_base_frame<T>)
 		struct lowest_base_frame<T>
 		{
-			typedef T type;
+			using type = T;
 		};
 
 		/**
@@ -698,6 +766,23 @@ inline namespace coordinates
 		template<typename T>
 		concept is_cartesian_frame = std::is_same_v<CartesianTuple, std::decay_t<typename frame_traits<T>::tuple_type>>;
 
+		/**
+		 * @brief		Whether a frame is a LOCAL (tangent) frame -- one anchored at an origin it carries in
+		 *				`FrameData.origin`, as opposed to a global frame (ECEF, geodetic) that has no origin.
+		 * @details		The local frames (ENU, NED, AER) read `f.origin` in their `convertToBaseFrame`; a point
+		 *				in one of them adopts an origin and converts through an ECEF intermediate, whereas a point
+		 *				in a global frame converts in one hop. `Coordinate`'s converting constructor branches on
+		 *				this trait. `false` by default; `true` for the tangent frames.
+		 */
+		template<typename Frame>
+		inline constexpr bool is_local_frame = false;
+		template<class HorizontalDatum>
+		inline constexpr bool is_local_frame<coordinateFrames::ENUFrame<HorizontalDatum>> = true;
+		template<class HorizontalDatum>
+		inline constexpr bool is_local_frame<coordinateFrames::NEDFrame<HorizontalDatum>> = true;
+		template<class HorizontalDatum>
+		inline constexpr bool is_local_frame<coordinateFrames::AERFrame<HorizontalDatum>> = true;
+
 		// Adapters for concept predicates used where a trait class template is required.
 		template<class T>
 		struct is_frame_of_reference_trait : std::bool_constant<is_frame_of_reference<T>>
@@ -716,36 +801,62 @@ inline namespace coordinates
 
 		namespace detail
 		{
+			/// The parent-accessor for a frame node: its `base_frame_type`. This is the graph edge the generic
+			/// `depth`/`least_common_ancestor` climb. A different node graph (e.g. a kind graph whose parent is
+			/// its base kind) supplies its own accessor with the same `::type` shape, and the SAME algorithm
+			/// below serves both.
 			template<typename U>
-			struct depth
+			struct frame_parent
 			{
-				static_assert(is_frame_of_reference<U>, "traits::detail::depth<U>: U must satisfy is_frame_of_reference.");
+				using type = typename frame_traits<U>::base_frame_type;
 			};
 
-			// base case: base_frame_type == U
-			template<typename U>
-			    requires(is_frame_of_reference<U> && std::same_as<typename frame_traits<U>::base_frame_type, U>)
-			struct depth<U>
+			/// A body attached to a tangent frame depends on that frame's origin too.
+			template<class Frame>
+			consteval bool usesLocalOrigin()
+			{
+				if constexpr (is_local_frame<Frame>)
+					return true;
+				else if constexpr (is_base_frame<Frame>)
+					return false;
+				else
+					return usesLocalOrigin<typename frame_parent<Frame>::type>();
+			}
+
+			/// Depth of a node above the graph root, generic over a `Parent` accessor. A node is the root when
+			/// its parent is itself; otherwise the depth is one more than its parent's. Written as two partial
+			/// specializations (root vs non-root) rather than one recursive initializer: MSVC cannot resolve a
+			/// `static constexpr value` that refers to `depth<parent>::value` of the still-incomplete class.
+			template<typename U, template<class> class Parent = frame_parent, bool IsRoot = std::same_as<typename Parent<U>::type, U>>
+			struct depth;
+
+			// root: the node is its own parent
+			template<typename U, template<class> class Parent>
+			struct depth<U, Parent, true>
 			{
 				static constexpr int value = 0;
 			};
 
-			// recursive case: climb base_frame_type
-			template<typename U>
-			    requires(is_frame_of_reference<U> && !std::same_as<typename frame_traits<U>::base_frame_type, U>)
-			struct depth<U>
+			// non-root: one hop above the parent's depth
+			template<typename U, template<class> class Parent>
+			struct depth<U, Parent, false>
 			{
-				using base_t = frame_traits<U>::base_frame_type;
-				static_assert(is_frame_of_reference<base_t>, "frame_traits<U>::base_frame_type must itself satisfy is_frame_of_reference.");
-				static constexpr int value = depth<base_t>::value + 1;
+				static constexpr int value = depth<typename Parent<U>::type, Parent>::value + 1;
 			};
 
 			/**
-			 * @brief		Computes the least common ancestor of two frame types.
-			 * @details		This is purely a type-level computation. The `Trait<T>::value` predicate
-			 *				determines which nodes in the inheritance tree are considered "valid" ancestors.
+			 * @brief		Least common ancestor of two nodes, generic over a parent graph.
+			 * @details		A purely type-level computation over ANY single-parent tree: the `Parent` accessor
+			 *				supplies each node's parent edge, so one algorithm serves both the frame graph
+			 *				(`Parent = frame_parent`) and a same-dimension kind graph. `Trait<T>::value` selects
+			 *				which nodes count as valid ancestors (e.g. any frame, or only Cartesian frames), so a
+			 *				meeting node that fails the predicate keeps climbing.
+			 * @tparam		U		first node.
+			 * @tparam		V		second node.
+			 * @tparam		Trait	predicate a node must satisfy to be an accepted ancestor.
+			 * @tparam		Parent	the parent-accessor defining the graph edges.
 			 */
-			template<typename U, typename V, template<class> class Trait>
+			template<typename U, typename V, template<class> class Trait, template<class> class Parent = frame_parent>
 			struct least_common_ancestor
 			{
 			private:
@@ -769,7 +880,7 @@ inline namespace coordinates
 				    requires(!Trait<A>::value)
 				struct impl<A, A>
 				{
-					using A_base = frame_traits<A>::base_frame_type;
+					using A_base = Parent<A>::type;
 					using type   = impl<A_base, A_base>::type;
 				};
 
@@ -777,18 +888,18 @@ inline namespace coordinates
 				// Case 2: depths differ, climb the deeper one
 				//-------------------------------------------------------------------------
 				template<typename A, typename B>
-				    requires(depth<A>::value < depth<B>::value)
+				    requires(depth<A, Parent>::value < depth<B, Parent>::value)
 				struct impl<A, B>
 				{
-					using B_base = frame_traits<B>::base_frame_type;
+					using B_base = Parent<B>::type;
 					using type   = impl<A, B_base>::type;
 				};
 
 				template<typename A, typename B>
-				    requires(depth<B>::value < depth<A>::value)
+				    requires(depth<B, Parent>::value < depth<A, Parent>::value)
 				struct impl<A, B>
 				{
-					using A_base = frame_traits<A>::base_frame_type;
+					using A_base = Parent<A>::type;
 					using type   = impl<A_base, B>::type;
 				};
 
@@ -796,11 +907,11 @@ inline namespace coordinates
 				// Case 3: same depth, not equal: climb both
 				//-------------------------------------------------------------------------
 				template<typename A, typename B>
-				    requires(!std::is_same_v<A, B> && (depth<A>::value == depth<B>::value))
+				    requires(!std::is_same_v<A, B> && (depth<A, Parent>::value == depth<B, Parent>::value))
 				struct impl<A, B>
 				{
-					using A_base = frame_traits<A>::base_frame_type;
-					using B_base = frame_traits<B>::base_frame_type;
+					using A_base = Parent<A>::type;
+					using B_base = Parent<B>::type;
 					using type   = impl<A_base, B_base>::type;
 				};
 
@@ -840,7 +951,7 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires is_same_frame<FrameFrom, FrameTo>
-		frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
+		constexpr frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData&)
 		{
 			return typename frame_traits<FrameTo>::tuple_type(std::get<0>(p), std::get<1>(p), std::get<2>(p));
 			// this should handle unit conversions if necessary
@@ -852,9 +963,9 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires(!is_same_frame<FrameFrom, FrameTo>) && has_convertToBaseFrame_with<FrameFrom, FrameData>
-		frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
+		constexpr frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
 		{
-			typedef typename frame_traits<FrameFrom>::base_frame_type NextFrameFrom;
+			using NextFrameFrom = typename frame_traits<FrameFrom>::base_frame_type;
 			return convertToBase<NextFrameFrom, FrameTo>(FrameFrom::convertToBaseFrame(p, f), f);
 		};
 
@@ -864,7 +975,7 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires is_same_frame<FrameFrom, FrameTo>
-		frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
+		constexpr frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData&)
 		{
 			return typename frame_traits<FrameTo>::tuple_type(std::get<0>(p), std::get<1>(p), std::get<2>(p));
 			// this should handle unit conversions if necessary
@@ -876,9 +987,9 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires(!is_same_frame<FrameFrom, FrameTo>) && has_convertFromBaseFrame_with<FrameTo, FrameData>
-		frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
+		constexpr frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
 		{
-			typedef typename frame_traits<FrameTo>::base_frame_type NextFrameTo;
+			using NextFrameTo = typename frame_traits<FrameTo>::base_frame_type;
 			return FrameTo::convertFromBaseFrame(convertFromBase<FrameFrom, NextFrameTo>(p, f), f);
 		};
 	}    // namespace dispatchers
@@ -896,10 +1007,26 @@ inline namespace coordinates
 	 * @tparam		FrameDataTo
 	 */
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
-	frame_traits<FrameTo>::tuple_type
+	    requires(traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
+	constexpr frame_traits<FrameTo>::tuple_type
 	convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom, const FrameDataTo& frameDataTo)
 	{
 		using IntermediateFrame = least_common_ancestor<FrameFrom, FrameTo>::type;
+
+		// A shared local frame type need not share an origin. Only the horizontal ECEF
+		// frame is common in that case, even for an ENU-to-ENU conversion.
+		if constexpr (traits::detail::usesLocalOrigin<IntermediateFrame>())
+		{
+			const FrameData& from = frameDataFrom;
+			const FrameData& to   = frameDataTo;
+			if (from.origin != to.origin)
+			{
+				using Datum = typename frame_traits<IntermediateFrame>::datum_type;
+				using Ecef  = coordinateFrames::ECEFFrame<ecef_horizontal_datum_t<Datum>>;
+				const auto xyz = dispatchers::convertToBase<FrameFrom, Ecef>(p, frameDataFrom);
+				return dispatchers::convertFromBase<Ecef, FrameTo>(xyz, frameDataTo);
+			}
+		}
 
 		auto toIntermediate = dispatchers::convertToBase<FrameFrom, IntermediateFrame>(p, frameDataFrom);
 
@@ -907,13 +1034,53 @@ inline namespace coordinates
 	}
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
+	    requires(traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
 	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, FrameDataFrom{}, FrameDataTo{}); }
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
-	    requires(std::is_constructible_v<FrameDataTo, FrameDataFrom>)
+	    requires(std::is_constructible_v<FrameDataTo, FrameDataFrom> && traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
 	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, frameDataFrom, FrameDataTo(frameDataFrom)); }
+
+	// A direct edge with its own metadata only needs that one input.
+	template<is_frame_of_reference From, is_frame_of_reference To, class Data>
+	    requires((std::same_as<typename frame_traits<From>::base_frame_type, To> && std::same_as<Data, typename From::conversion_data>) ||
+	             (std::same_as<typename frame_traits<To>::base_frame_type, From> && std::same_as<Data, typename To::conversion_data>))
+	[[nodiscard]] constexpr typename frame_traits<To>::tuple_type convert(const typename frame_traits<From>::tuple_type& p, const Data& at)
+	{
+		if constexpr (std::same_as<typename frame_traits<From>::base_frame_type, To>)
+			return convert<From, To>(p, at, FrameData{});
+		else
+			return convert<From, To>(p, FrameData{}, at);
+	}
+
+	// Convert each axis before entering the frame graph. MSVC 19.52 /O2 can reuse
+	// the second angle for both axes when this step is inlined into the projection.
+	namespace dispatchers
+	{
+		template<class A, class B, class H>
+#if defined(_MSC_VER) && !defined(__clang__)
+		__declspec(noinline)
+#endif
+		constexpr SphericalTuple sphericalComponents(const std::tuple<A, B, H>& point)
+		{
+			const degrees<> first  = std::get<0>(point);
+			const degrees<> second = std::get<1>(point);
+			const meters<>  length = std::get<2>(point);
+			return {first, second, length};
+		}
+	}
+
+	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class... Metadata, class A, class B, class H, class... Data>
+	    requires std::same_as<typename frame_traits<FrameFrom>::tuple_type, SphericalTuple> &&
+	             (!std::same_as<std::tuple<A, B, H>, SphericalTuple>) &&
+	             std::convertible_to<const std::tuple<A, B, H>&, SphericalTuple> &&
+	             requires(const SphericalTuple& p, const Data&... data) { convert<FrameFrom, FrameTo, Metadata...>(p, data...); }
+	frame_traits<FrameTo>::tuple_type convert(const std::tuple<A, B, H>& point, const Data&... data)
+	{
+		return convert<FrameFrom, FrameTo, Metadata...>(dispatchers::sphericalComponents(point), data...);
+	}
 
 }    // namespace coordinates
 

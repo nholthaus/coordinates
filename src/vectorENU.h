@@ -50,6 +50,8 @@
 #include "positionAER.h"
 #include "positionENU.h"
 #include "positionGeodetic.h"
+#include "vector.h"
+#include "vectorECEF.h"
 
 inline namespace coordinates
 {
@@ -103,7 +105,7 @@ inline namespace coordinates
 		 * @brief		Default constructor.
 		 * @details		Creates a vector with value (0,0,0) anchored to origin (0,0,0).
 		 */
-		VectorENU()
+		constexpr VectorENU()
 		    : m_east(0)
 		    , m_north(0)
 		    , m_up(0)
@@ -119,7 +121,7 @@ inline namespace coordinates
 		 * @param[in]	origin	Geodetic origin anchoring this ENU frame.
 		 * @param[in]	dateOfObservation	Date of observation (for datum conversions if needed).
 		 */
-		VectorENU(distance_unit_type east,
+		constexpr VectorENU(distance_unit_type east,
 		          distance_unit_type north,
 		          distance_unit_type up,
 		          const origin_type& origin,
@@ -138,7 +140,7 @@ inline namespace coordinates
 		 * @param[in]	origin	Geodetic origin anchoring this ENU frame.
 		 * @param[in]	dateOfObservation	Date of observation.
 		 */
-		explicit VectorENU(const tuple_type& v, const origin_type& origin, years<> dateOfObservation = Datum::epoch())
+		constexpr explicit VectorENU(const tuple_type& v, const origin_type& origin, years<> dateOfObservation = Datum::epoch())
 		    : m_east(std::get<0>(v))
 		    , m_north(std::get<1>(v))
 		    , m_up(std::get<2>(v))
@@ -151,37 +153,22 @@ inline namespace coordinates
 		 * @details		Converts an ECEF free vector to an ENU anchored vector using the stored origin in the ECEF frame data.
 		 */
 		template<template<class> class ECEFUnits>
-		VectorENU(const VectorECEF<Datum, ECEFUnits, T>& ecef)
+		constexpr VectorENU(const VectorECEF<Datum, ECEFUnits, T>& ecef)
 		    : m_east(0)
 		    , m_north(0)
 		    , m_up(0)
 		    , m_frameData(ecef.frameData())
 		{
-			const FrameData               fd = ecef.frameData();
-			const PositionGeodetic<Datum> origin(fd.origin, fd.date);
-
-			PositionECEF<Datum, meters, T> eOrg(origin);
-			PositionECEF<Datum, meters, T> eTip(eOrg.x() + ecef.x(), eOrg.y() + ecef.y(), eOrg.z() + ecef.z());
-			eTip.setFrameData(eOrg.frameData());
-
-			PositionENU<Datum, meters, T> pTip;
-			pTip.setFrameData(FrameData(origin.point(), fd.date));
-			coordinates::convert(eTip, pTip);
-
-			PositionENU<Datum, meters, T> pOrg(0.0_m, 0.0_m, 0.0_m, origin, fd.date);
-
-			m_east  = pTip.east() - pOrg.east();
-			m_north = pTip.north() - pOrg.north();
-			m_up    = pTip.up() - pOrg.up();
+			setVector(reference_frame::rotateFromECEF(ecef.vector(), m_frameData));
 		}
 
-		/**
-		 * @brief		Implicit conversion constructor from a VectorNED.
-		 * @details		Uses ECEF as the least-common-ancestor frame for conversion.
-		 */
+		/// An ENU/NED change at a shared anchor only swaps the horizontal axes and reverses Up.
 		template<template<class> class NEDUnits>
-		VectorENU(const VectorNED<Datum, NEDUnits, T>& ned)
-		    : VectorENU(VectorECEF<Datum, meters, T>(ned))
+		constexpr VectorENU(const VectorNED<Datum, NEDUnits, T>& ned)
+		    : m_east(ned.east())
+		    , m_north(ned.north())
+		    , m_up(-ned.down())
+		    , m_frameData(ned.frameData())
 		{
 		}
 
@@ -189,28 +176,28 @@ inline namespace coordinates
 		//		ACCESSORS
 		//////////////////////////////////////////////////////////////////////////
 
-		[[nodiscard]] distance_unit_type east() const
+		[[nodiscard]] constexpr distance_unit_type east() const
 		{ return m_east; }
-		[[nodiscard]] distance_unit_type north() const
+		[[nodiscard]] constexpr distance_unit_type north() const
 		{ return m_north; }
-		[[nodiscard]] distance_unit_type up() const
+		[[nodiscard]] constexpr distance_unit_type up() const
 		{ return m_up; }
 
-		[[nodiscard]] frame_data_type frameData() const
-		{ return m_frameData; }
+		[[nodiscard]] constexpr frame_data_type frameData() const { return m_frameData; }
+		constexpr void setFrameData(const frame_data_type& data) { m_frameData = data; }
 
 		/**
 		 * @brief		Vector as a tuple.
 		 * @returns		Vector components as a (meters, meters, meters) tuple.
 		 */
-		[[nodiscard]] tuple_type vector() const
+		[[nodiscard]] constexpr tuple_type vector() const
 		{ return tuple_type(m_east, m_north, m_up); }
 
 		/**
 		 * @brief		Set the vector value from a tuple.
 		 * @param[in]	v	Tuple containing (e,n,u).
 		 */
-		void setVector(const tuple_type& v)
+		constexpr void setVector(const tuple_type& v)
 		{
 			m_east  = std::get<0>(v);
 			m_north = std::get<1>(v);
@@ -231,7 +218,7 @@ inline namespace coordinates
 		 */
 		template<class... Args>
 		    requires(sizeof...(Args) > 0) && std::constructible_from<tuple_type, Args...>
-		void setVector(Args... args)
+		constexpr void setVector(Args... args)
 		{ this->setVector(std::make_tuple<Args...>(std::forward<Args>(args)...)); }
 
 		/**
@@ -239,14 +226,14 @@ inline namespace coordinates
 		 */
 		template<class... Args>
 		    requires(sizeof...(Args) > 0) && std::constructible_from<tuple_type, Args...>
-		static tuple_type makeTuple(Args... args)
+		static constexpr tuple_type makeTuple(Args... args)
 		{ return std::make_tuple<Args...>(std::forward<Args>(args)...); }
 
 		//////////////////////////////////////////////////////////////////////////
 		//		ARITHMETIC
 		//////////////////////////////////////////////////////////////////////////
 
-		VectorENU& operator+=(const VectorENU& v)
+		constexpr VectorENU& operator+=(const VectorENU& v)
 		{
 			requireSameFrameData(m_frameData, v.m_frameData, "VectorENU frame mismatch in operator+=");
 			m_east  = m_east + v.east();
@@ -255,7 +242,7 @@ inline namespace coordinates
 			return *this;
 		}
 
-		VectorENU& operator-=(const VectorENU& v)
+		constexpr VectorENU& operator-=(const VectorENU& v)
 		{
 			requireSameFrameData(m_frameData, v.m_frameData, "VectorENU frame mismatch in operator-=");
 			m_east  = m_east - v.east();
@@ -271,38 +258,16 @@ inline namespace coordinates
 		//		HELPERS
 		//////////////////////////////////////////////////////////////////////////
 
-		/**
-		 * @brief		Constructs a unit direction VectorENU from azimuth/elevation.
-		 * @details		We intentionally deduce the origin's angle-unit *template* from the origin type, and
-		 *				accept any az/el angle *types* that are convertible to it.
-		 *
-		 *				This avoids a common deduction failure when callers use concrete angle aliases (e.g.
-		 *				`degrees` as `degrees<double>`), while keeping the refactored template-based origin
-		 *				type intact.
-		 * @tparam		AzElUnit			Angle unit type of azimuth/elevation (e.g. degrees<double>, radians<double>). Must
-		 *									be convertible to the origin's angle unit type.
-		 * @tparam		OriginAngleUnits	Angle unit template used by the origin's latitude/longitude.
-		 * @tparam		OriginHeightUnits	Height unit template used by the origin.
-		 * @param[in]	azimuth				Azimuth.
-		 * @param[in]	elevation			Elevation.
-		 * @param[in]	origin				Geodetic origin anchoring the ENU frame.
-		 * @returns		VectorENU representing the direction (scaled by 1 meter).
-		 */
-		template<typename AzElUnit, template<class> class OriginAngleUnits, template<class> class OriginHeightUnits>
-		    requires(units::traits::is_angle_unit_v<AzElUnit>)
-		static VectorENU fromAER(AzElUnit azimuth, AzElUnit elevation, const PositionGeodetic<Datum, OriginAngleUnits, OriginHeightUnits, T>& origin)
+		/// Legacy spelling of the one-metre ENU direction. Keep the original template argument order.
+		template<typename AzElUnit, template<class> class OriginAngleUnits, template<class> class OriginHeightUnits, typename Elevation = AzElUnit>
+		    requires(traits::detail::look_angle<AzElUnit, angles::Azimuth> && traits::detail::look_angle<Elevation, angles::Elevation>)
+		static constexpr VectorENU fromAER(AzElUnit azimuth, Elevation elevation, const PositionGeodetic<Datum, OriginAngleUnits, OriginHeightUnits>& origin)
 		{
-			// Range is arbitrary; use 1 meter to yield a unit-length direction vector in ENU.
-			const meters<T> range{1};
-
-			// Force az/el into the same angular unit family used by the origin.
-			const OriginAngleUnits<T> az(azimuth);
-			const OriginAngleUnits<T> el(elevation);
-
-			const PositionAER<Datum, OriginAngleUnits, meters, T> aer(az, el, range, origin, origin.date());
-			const PositionENU<Datum, DistanceUnits, T>            enu(aer);
-
-			return VectorENU(enu.east(), enu.north(), enu.up(), origin_type(origin.point(), origin.date()), origin.date());
+			const auto direction = Vector<ENUFrame<Datum>>::fromAER(azimuth, elevation, origin);
+			VectorENU result;
+			result.setVector(direction.components());
+			result.setFrameData(direction.frameData());
+			return result;
 		}
 
 	private:
@@ -318,19 +283,28 @@ inline namespace coordinates
 //  POSITION/VECTOR ARITHMETIC
 //----------------------------------
 
-template<is_datum Datum, template<class> class PosUnits, typename T>
-VectorENU<Datum, PosUnits, T> operator-(const PositionENU<Datum, PosUnits, T>& lhs, const PositionENU<Datum, PosUnits, T>& rhs)
+// An ENU point: a point whose reference frame is an ENUFrame. Constrained structurally so the operators
+// deduce the concrete (aliased) point type rather than naming the non-deducible PositionENU alias.
+template<class P>
+concept enu_point =
+        coordinates::traits::is_point<P> && !coordinates::traits::is_vector<P>
+        && std::same_as<typename coordinates::traits::point_traits<P>::reference_frame,
+                        coordinateFrames::ENUFrame<typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<P>::reference_frame>::datum_type>>;
+
+template<enu_point EnuPoint>
+constexpr VectorENU<typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EnuPoint>::reference_frame>::datum_type> operator-(const EnuPoint& lhs, const EnuPoint& rhs)
 {
+	using Datum = typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EnuPoint>::reference_frame>::datum_type;
 	requireSameFrameData(lhs.frameData(), rhs.frameData(), "PositionENU frame mismatch in operator-");
-	return VectorENU<Datum, PosUnits, T>(lhs.east() - rhs.east(),
-	                                     lhs.north() - rhs.north(),
-	                                     lhs.up() - rhs.up(),
-	                                     PositionGeodetic<Datum>(lhs.frameData().origin, lhs.date()),
-	                                     lhs.date());
+	return VectorENU<Datum>(lhs.east() - rhs.east(),
+	                        lhs.north() - rhs.north(),
+	                        lhs.up() - rhs.up(),
+	                        PositionGeodetic<Datum>(lhs.frameData().origin, lhs.date()),
+	                        lhs.date());
 }
 
-template<is_datum Datum, template<class> class PosUnits, template<class> class VecUnits, typename T>
-PositionENU<Datum, PosUnits, T> operator+(PositionENU<Datum, PosUnits, T> lhs, const VectorENU<Datum, VecUnits, T>& rhs)
+template<enu_point EnuPoint, template<class> class VecUnits, typename T>
+constexpr EnuPoint operator+(EnuPoint lhs, const VectorENU<typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EnuPoint>::reference_frame>::datum_type, VecUnits, T>& rhs)
 {
 	requireSameFrameData(lhs.frameData(), rhs.frameData(), "PositionENU frame mismatch in operator+");
 	lhs.setEast(lhs.east() + rhs.east());
@@ -339,8 +313,8 @@ PositionENU<Datum, PosUnits, T> operator+(PositionENU<Datum, PosUnits, T> lhs, c
 	return lhs;
 }
 
-template<is_datum Datum, template<class> class PosUnits, template<class> class VecUnits, typename T>
-PositionENU<Datum, PosUnits, T> operator-(PositionENU<Datum, PosUnits, T> lhs, const VectorENU<Datum, VecUnits, T>& rhs)
+template<enu_point EnuPoint, template<class> class VecUnits, typename T>
+constexpr EnuPoint operator-(EnuPoint lhs, const VectorENU<typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EnuPoint>::reference_frame>::datum_type, VecUnits, T>& rhs)
 {
 	requireSameFrameData(lhs.frameData(), rhs.frameData(), "PositionENU frame mismatch in operator-");
 	lhs.setEast(lhs.east() - rhs.east());
@@ -349,39 +323,37 @@ PositionENU<Datum, PosUnits, T> operator-(PositionENU<Datum, PosUnits, T> lhs, c
 	return lhs;
 }
 
-#include <type_traits>
-
 //----------------------------------
 //  SCALAR MULTIPLY / DIVIDE (ENU)
 //----------------------------------
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
     requires(std::is_arithmetic_v<S>)
-VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator*(const VectorENU<Datum, VecUnits, T>& v, const S s)
+constexpr VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator*(const VectorENU<Datum, VecUnits, T>& v, const S s)
 {
 	using R = std::common_type_t<T, S>;
-	VectorENU<Datum, VecUnits, R> out(v);
-	out.setEast(out.east() * s);
-	out.setNorth(out.north() * s);
-	out.setUp(out.up() * s);
+	VectorENU<Datum, VecUnits, R> out;
+	out.setEast(VecUnits<R>(v.east()) * static_cast<R>(s));
+	out.setNorth(VecUnits<R>(v.north()) * static_cast<R>(s));
+	out.setUp(VecUnits<R>(v.up()) * static_cast<R>(s));
+	out.setFrameData(v.frameData());
 	return out;
 }
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
     requires(std::is_arithmetic_v<S>)
-VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator*(const S s, const VectorENU<Datum, VecUnits, T>& v)
+constexpr VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator*(const S s, const VectorENU<Datum, VecUnits, T>& v)
 { return v * s; }
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
     requires(std::is_arithmetic_v<S>)
-VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator/(const VectorENU<Datum, VecUnits, T>& v, const S s)
+constexpr VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator/(const VectorENU<Datum, VecUnits, T>& v, const S s)
 {
 	using R = std::common_type_t<T, S>;
-	VectorENU<Datum, VecUnits, R> out(VecUnits<R>(v.east()) / static_cast<R>(s),
-	                                  VecUnits<R>(v.north()) / static_cast<R>(s),
-	                                  VecUnits<R>(v.up()) / static_cast<R>(s),
-	                                  v.frameData().origin,
-	                                  v.date());
+	VectorENU<Datum, VecUnits, R> out;
+	out.setEast(VecUnits<R>(v.east()) / static_cast<R>(s));
+	out.setNorth(VecUnits<R>(v.north()) / static_cast<R>(s));
+	out.setUp(VecUnits<R>(v.up()) / static_cast<R>(s));
 	out.setFrameData(v.frameData());
 	return out;
 }
@@ -392,7 +364,7 @@ VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator/(const VectorENU<D
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
     requires(std::is_arithmetic_v<S>)
-VectorENU<Datum, VecUnits, T>& operator*=(VectorENU<Datum, VecUnits, T>& v, const S s)
+constexpr VectorENU<Datum, VecUnits, T>& operator*=(VectorENU<Datum, VecUnits, T>& v, const S s)
 {
 	v = v * s;
 	return v;
@@ -400,7 +372,7 @@ VectorENU<Datum, VecUnits, T>& operator*=(VectorENU<Datum, VecUnits, T>& v, cons
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
     requires(std::is_arithmetic_v<S>)
-VectorENU<Datum, VecUnits, T>& operator/=(VectorENU<Datum, VecUnits, T>& v, const S s)
+constexpr VectorENU<Datum, VecUnits, T>& operator/=(VectorENU<Datum, VecUnits, T>& v, const S s)
 {
 	v = v / s;
 	return v;

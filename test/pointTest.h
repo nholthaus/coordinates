@@ -36,6 +36,7 @@
 
 #include "coordinates.h"
 
+#include <cmath>
 #include <stdexcept>
 #include <type_traits>
 
@@ -91,37 +92,40 @@ namespace
 
 	};
 
-	struct TestPoint : public coordinates::Point<ENUFrame<horizontalDatums::ITRF2008>, coordinates::CartesianTuple, coordinates::FrameData>
+	// A minimal standalone type that satisfies the `is_point` concept structurally -- no base class. This is
+	// exactly the point of the concept-only design: anything providing the typedefs + interface is a point.
+	struct TestPoint
 	{
 		TestPoint() {};
 
-		using coordinates::Point<ENUFrame<horizontalDatums::ITRF2008>, coordinates::CartesianTuple, coordinates::FrameData>::tuple_type;
-		using coordinates::Point<ENUFrame<horizontalDatums::ITRF2008>, coordinates::CartesianTuple, coordinates::FrameData>::frame_data_type;
+		using reference_frame = ENUFrame<horizontalDatums::ITRF2008>;
+		using tuple_type      = coordinates::CartesianTuple;
+		using frame_data_type = coordinates::FrameData;
 
 		tuple_type point() const { return tuple_type(); }
-		void setPoint(const tuple_type& t) {}
-		void setPoint(tuple_type&& t) {}
+		void setPoint(const tuple_type&) {}
+		void setPoint(tuple_type&&) {}
 
 		frame_data_type frameData() const { return frame_data_type(); }
-		void setFrameData(const frame_data_type& frameData) { return; }
-		void setFrameData(frame_data_type&& frameData) { return; }
+		void setFrameData(const frame_data_type&) { return; }
+		void setFrameData(frame_data_type&&) { return; }
 	};
 
-	struct TestSphericalPoint : public coordinates::Point<Geodetic2DFrame<horizontalDatums::NAD83>, coordinates::SphericalTuple, coordinates::FrameData>
+	struct TestSphericalPoint
 	{
 		TestSphericalPoint() {};
 
-		using coordinates::Point<Geodetic2DFrame<horizontalDatums::NAD83>, coordinates::SphericalTuple, coordinates::FrameData>::tuple_type;
-		using coordinates::Point<Geodetic2DFrame<horizontalDatums::NAD83>, coordinates::SphericalTuple, coordinates::FrameData>::frame_data_type;
-		using coordinates::Point<Geodetic2DFrame<horizontalDatums::NAD83>, coordinates::SphericalTuple, coordinates::FrameData>::reference_frame;
+		using reference_frame = Geodetic2DFrame<horizontalDatums::NAD83>;
+		using tuple_type      = coordinates::SphericalTuple;
+		using frame_data_type = coordinates::FrameData;
 
 		tuple_type point() const { return tuple_type(); }
-		void setPoint(const tuple_type& t) {}
-		void setPoint(tuple_type&& t) {}
+		void setPoint(const tuple_type&) {}
+		void setPoint(tuple_type&&) {}
 
 		frame_data_type frameData() const { return frame_data_type(); }
-		void setFrameData(const frame_data_type& t) {}
-		void setFrameData(frame_data_type&& t) {}
+		void setFrameData(const frame_data_type&) {}
+		void setFrameData(frame_data_type&&) {}
 	};
 
 	TEST_F(PointTest, is_default_constructible)
@@ -268,6 +272,123 @@ namespace
 
 		ENU enu5(enu1);
 		EXPECT_FALSE(enu1 != enu5);
+	}
+
+	TEST_F(PointTest, commonOriginKeepsLocalAxesAndRequestedDistanceUnit)
+	{
+		using East = PositionENU<datums::ITRS2008, feet>;
+		using North = PositionNED<datums::ITRS2008>;
+		const PositionGeodetic<datums::ITRS2008> origin(42_deg, -71_deg, 150_m);
+		const East  a(1_ft, 2_ft, 3_ft, origin);
+		const North same(2_ft, 1_ft, -3_ft, origin);
+		EXPECT_TRUE(a == same);
+		EXPECT_FALSE(a != same);
+		EXPECT_EQ(coordinates::distanceSquared(a, same), 0_m2);
+
+		// Three feet east and four feet north. The output scale is independent of storage.
+		const North b(6_ft, 4_ft, -3_ft, origin);
+		const auto length = coordinates::distance<East, North, feet<>>(a, b);
+		const auto area = coordinates::distanceSquared<East, North, feet<>>(a, b);
+		static_assert(std::same_as<decltype(length), const feet<>>);
+		static_assert(std::same_as<decltype(area), const decltype(pow<2>(1_ft))>);
+		EXPECT_NEAR(length.raw(), 5.0, 1e-12);
+		EXPECT_NEAR(area.raw(), 25.0, 1e-12);
+		EXPECT_UNITS_NEAR(1.524_m, coordinates::distance(b, a), 1e-12_m);
+	}
+
+	TEST_F(PointTest, productsUseTheSharedCartesianAxes)
+	{
+		using East = PositionENU<datums::ITRS2008, feet>;
+		using North = PositionNED<datums::ITRS2008>;
+		const PositionGeodetic<datums::ITRS2008> origin(0_deg, 0_deg, 0_m);
+		const East east(1_ft, 0_ft, 0_ft, origin);
+		const North north(2_m, 0_m, 0_m, origin);
+		const auto product = east.crossProduct(north);
+		static_assert(std::same_as<decltype(product), decltype(coordinates::crossProduct(east, north)) const>);
+		const auto [x, y, z] = product;
+		EXPECT_EQ(0_m2, x);
+		EXPECT_EQ(0_m2, y);
+		EXPECT_UNITS_NEAR(0.6096_m2, z, 1e-14_m2);
+		EXPECT_EQ(0_m2, east.dotProduct(north));
+		EXPECT_EQ(product, coordinates::crossProduct(east, north));
+
+		// A shared origin preserves offsets smaller than the spacing of ECEF coordinates.
+		const East up(0_ft, 0_ft, 1_ft, origin);
+		const North tiny(0_m, 0_m, -1e-10_m, origin);
+		const auto area = up.dotProduct(tiny);
+		static_assert(std::same_as<decltype(area), const decltype(pow<2>(1_ft))>);
+		EXPECT_NEAR(area.raw(), 1e-10 / 0.3048, 1e-24);
+
+		// A geodetic point projects to Cartesian lengths before forming the product.
+		const PositionECEF<datums::ITRS2008> axis(0_m, 1_m, 0_m);
+		const auto [xx, yy, zz] = origin.crossProduct(axis);
+		EXPECT_EQ(0_m2, xx);
+		EXPECT_EQ(0_m2, yy);
+		EXPECT_EQ(6378137_m2, zz);
+	}
+
+	TEST_F(PointTest, dotProductUsesTheLeftOriginAcrossRepresentations)
+	{
+		const ENU low(0_m, 0_m, 1_m, 0_deg, 0_deg, 0_m, 2024_yr);
+		const ENU high(0_m, 0_m, 2_m, 0_deg, 0_deg, 10_m, 2024_yr);
+		const ECEF xyz = high;
+		const LLA geodetic(0_deg, 0_deg, 12_m, 2024_yr);
+
+		// The right point is 12 m above the left origin, even with matching frame data.
+		EXPECT_EQ(12_m2, low.dotProduct(high));
+		EXPECT_EQ(12_m2, low.dotProduct(xyz));
+		EXPECT_EQ(12_m2, low.dotProduct(geodetic));
+		EXPECT_UNITS_NEAR(12_m2, AER(low).dotProduct(xyz), 1e-12_m2);
+
+		// Changing the left origin changes both position vectors.
+		EXPECT_EQ(-18_m2, high.dotProduct(low));
+		EXPECT_EQ(6378149_m * 6378138_m, xyz.dotProduct(low));
+		EXPECT_EQ(6378149_m * 6378138_m, geodetic.dotProduct(low));
+
+		using Mount = BodyFrame<ENU::reference_frame, Offset<0_m, 0_m, 10_m>>;
+		const Coordinate<Mount, CartesianTuple> mounted(0_m, 0_m, 2_m, 2024_yr);
+		EXPECT_EQ(-18_m2, coordinates::dotProduct(mounted, low));
+	}
+
+	TEST_F(PointTest, equalOffsetsAtDifferentOriginsAreDifferentPoints)
+	{
+		using Local = PositionENU<datums::ITRS2008>;
+		const Local low(0_m, 0_m, 0_m, 0_deg, 0_deg, 0_m);
+		const Local high(0_m, 0_m, 0_m, 0_deg, 0_deg, 5_m);
+		const Local lifted(0_m, 0_m, 5_m, 0_deg, 0_deg, 0_m);
+		EXPECT_FALSE(low == high);
+		EXPECT_TRUE(low != high);
+		EXPECT_EQ(coordinates::distance(low, high), 5_m);
+		EXPECT_EQ(high.distanceSquared(low), 25_m2);
+		EXPECT_EQ(high.distanceSquared(low), coordinates::distanceSquared(high, low));
+		EXPECT_TRUE(lifted == high);
+		EXPECT_FALSE(low.isSame(high, 4_m));
+		EXPECT_TRUE(low.isSame(high, 5_m));
+		const Local east(1_m, 0_m, 0_m, 0_deg, 0_deg, 5_m);
+		const auto [x, y, z] = low.crossProduct(east);
+		EXPECT_EQ(0_m2, x);
+		EXPECT_EQ(0_m2, y);
+		EXPECT_EQ(6378137_m2, z);
+		EXPECT_FALSE(lifted != high);
+		EXPECT_EQ(coordinates::distance(lifted, high), 0_m);
+	}
+
+	TEST_F(PointTest, distinctEpochsUseEachPointsOwnFrameTie)
+	{
+		using Station = PositionECEF<datums::ITRS2014>;
+		const Station first(6378137_m, 0_m, 0_m, 2010_yr);
+		const Station last(6378137_m, 0_m, 0_m, 2020_yr);
+		// Over ten years the ITRF2014 tie to ITRF2008 changes by 0.30 ppb and 1 mm in Z.
+		const double expected = std::hypot(6378137.0 * 3e-10, 0.001);
+		EXPECT_FALSE(first == last);
+		EXPECT_TRUE(first != last);
+		EXPECT_NEAR(coordinates::distance(first, last).raw(), expected, 3e-9);
+		EXPECT_NEAR(coordinates::distanceSquared(last, first).raw(), expected * expected, 2e-11);
+
+		// North is +Z here. The two points lie 0.5 mm either side of the 2015 origin.
+		const PositionENU<datums::ITRS2014> north(0_m, 1_m, 0_m, 0_deg, 0_deg, 0_m, 2015_yr);
+		EXPECT_UNITS_NEAR(0.0005_m2, north.dotProduct(first), 1e-12_m2);
+		EXPECT_UNITS_NEAR(-0.0005_m2, north.dotProduct(last), 1e-12_m2);
 	}
 
 	TEST_F(PointTest, plus)

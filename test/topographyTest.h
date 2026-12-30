@@ -38,6 +38,8 @@
 #include "tileException.h"
 #include "dtedRawFileContents.h"
 
+#include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -147,7 +149,6 @@ namespace
 		};
 	};
 
-	/// NOTE: TileManager tests cannot be run out of order
 	class TileManagerTest : public ::testing::Test
 	{
 	protected:
@@ -167,16 +168,22 @@ namespace
 		// If the constructor and destructor are not enough for setting up
 		// and cleaning up each test, you can define the following methods:
 
+		// The tile manager is a process-wide singleton, so a prior test's loaded tiles and altered tile limit
+		// would leak into this one (numLoadedTiles / isLoaded / tileLimit expectations are order-dependent
+		// otherwise). Restore the manager to its default state before each test: shrink the cache to zero to
+		// evict every loaded tile, then set the limit back to its default (the whole-planet tile count). Each
+		// test then starts from a clean, zero-loaded manager at the default limit regardless of run order.
 		void SetUp() override
 		{
-			// Code here will be called immediately after the constructor (right
-			// before each test).
+			DTEDTileManager& manager = DTEDTileManager::instance();
+			manager.setTileLimit(0);
+			manager.setTileLimit(manager.maxNumTiles());
 		}
 
 		void TearDown() override
 		{
-			// Code here will be called immediately after each test (right
-			// before the destructor).
+			auto& manager = DTEDTileManager::instance();
+			manager.setTileLimit(manager.maxNumTiles());
 		}
 	};
 
@@ -211,6 +218,19 @@ namespace
 			// before the destructor).
 		}
 	};
+
+	// The OrthometricHeight concept accepts a producer whose orthometricHeight() returns a tagged height
+	// kind, not only a plain length. DTED now returns heights::Orthometric; if the concept had not been
+	// made kind-aware, DTED would fail has_orthometricHeight / is_topography and these would break.
+	static_assert(coordinates::traits::is_length_quantity<units::length::meters<double>>,
+	              "a plain length is a length quantity");
+	static_assert(coordinates::traits::is_length_quantity<coordinates::heights::Orthometric>,
+	              "a tagged orthometric height is a length quantity");
+	static_assert(!coordinates::traits::is_length_quantity<units::angle::degrees<double>>,
+	              "an angle is not a length quantity");
+	static_assert(std::is_same_v<decltype(coordinates::topography::DTED::orthometricHeight(0.0_deg, 0.0_deg)),
+	                             coordinates::heights::Orthometric>,
+	              "DTED::orthometricHeight must return a tagged orthometric height");
 
 	TEST_F(TopographyTest, has_orthometricHeight)
 	{
@@ -288,6 +308,20 @@ namespace
 		EXPECT_EQ(arcseconds(3.0), metadata.longitudeResolution());
 	}
 
+	TEST_F(TileTest, elevationIndexBounds)
+	{
+		const DTEDTile tile(test_data_file("e141_s13.dt1"));
+		const auto     metadata = tile.metadata();
+		const auto     rows     = metadata.numLatitudeLines();
+		const auto     columns  = metadata.numLongitudeLines();
+
+		ASSERT_EQ(1201u, rows);
+		ASSERT_EQ(1201u, columns);
+		EXPECT_EQ(7_m, tile.elevation(rows - 1, columns - 1));
+		EXPECT_THROW(tile.elevation(rows, 0), tile_out_of_bounds);
+		EXPECT_THROW(tile.elevation(0, columns), tile_out_of_bounds);
+	}
+
 	TEST_F(TileTest, elevation)
 	{
 		DTEDTile tile(test_data_file("e141_s13.dt1"));
@@ -332,6 +366,98 @@ namespace
 	//	EXPECT_EQ(goldenData, generatedData);
 	}
 
+	// A plane rising eastward by half a metre per metre at the hillshade's nominal scale.
+	class SlopingTile final : public DTEDTile
+	{
+	public:
+		SlopingTile(degrees<> north, degrees<> east)
+		{
+			m_metadata.setNortheastLatitude(north);
+			m_metadata.setNortheastLongitude(east);
+			m_metadata.setLatitudeResolution(0.25_deg);
+			m_metadata.setLongitudeResolution(0.5_deg);
+		}
+
+		TileMetadata metadata() const override { return m_metadata; }
+
+		using DTEDTile::elevation;
+		meters<> elevation(const degrees<>& latitude, const degrees<>& longitude) const override
+		{
+			if (!(latitude >= 0.0_deg && latitude <= m_metadata.northeastLatitude() &&
+			      longitude >= 0.0_deg && longitude <= m_metadata.northeastLongitude()))
+				throw std::out_of_range("sample outside tile");
+			return meters<>(55560.0 * longitude.value());
+		}
+	};
+
+	TEST_F(TileTest, rectangularTerrain)
+	{
+		const SlopingTile tile(1.0_deg, 2.0_deg);
+		const auto        data = topography::image(&tile, 0.25_deg);
+		ASSERT_EQ(data.size(), 5u);
+		ASSERT_EQ(data.front().size(), 9u);
+		EXPECT_EQ(data.front().front(), 0);
+		EXPECT_EQ(static_cast<uint8_t>(data.back().back()), 255);
+
+		const auto shade = hillshade(&tile, 0.25_deg);
+		ASSERT_EQ(shade.size(), 5u);
+		ASSERT_EQ(shade.front().size(), 9u);
+		EXPECT_EQ(shade[1][1], 218);
+		EXPECT_EQ(shade[3][7], 218);
+		EXPECT_EQ(shade[3][8], 0);
+	}
+
+	TEST_F(TileTest, nativeTerrainSpacing)
+	{
+		// Doubling only the longitude interval must leave the physical slope unchanged.
+		const SlopingTile tile(1.0_deg, 1.0_deg);
+		const auto        shade = hillshade(&tile);
+		ASSERT_EQ(shade.size(), 5u);
+		ASSERT_EQ(shade.front().size(), 3u);
+		EXPECT_EQ(shade[2][1], 218);
+	}
+
+	TEST_F(TileTest, terrainSamplesStayInsideTile)
+	{
+		const SlopingTile tile(1.0_deg, 0.3_deg);
+		const auto        shade = hillshade(&tile, 0.1_deg);
+		ASSERT_EQ(shade.size(), 11u);
+		ASSERT_EQ(shade.front().size(), 4u);
+		EXPECT_EQ(shade[9][2], 218);
+
+		const HillshadeCanvas canvas(&tile, 0.5_deg);
+		EXPECT_EQ(canvas.rows(), 3);
+		EXPECT_EQ(canvas.columns(), 1);
+	}
+
+	TEST_F(TileTest, hillshadeMatchesVirtualSampling)
+	{
+		class CountingTile final : public DTEDTile
+		{
+		public:
+			using DTEDTile::DTEDTile;
+			using DTEDTile::elevation;
+			mutable std::atomic<std::size_t> calls{0};
+
+			meters<> elevation(const degrees<>& latitude, const degrees<>& longitude) const override
+			{
+				calls.fetch_add(1, std::memory_order_relaxed);
+				return DTEDTile::elevation(latitude, longitude);
+			}
+		};
+
+		// Seven arcseconds leaves a partial interval on K2's southern and eastern edges.
+		const auto         path = test_data_file("e076_n35.dt2");
+		const DTEDTile     tile(path);
+		const CountingTile reference(path);
+		const auto         expected = hillshade(&reference, 7.0_arcsec, 29.0_deg, 113.0_deg);
+		ASSERT_EQ(expected.size(), 515u);
+		ASSERT_EQ(expected.front().size(), 515u);
+		// The sliding window samples four initial heights and four per interior column.
+		EXPECT_EQ(reference.calls.load(), 4u * (expected.front().size() - 1) * (expected.size() - 2));
+		EXPECT_EQ(hillshade(&tile, 7.0_arcsec, 29.0_deg, 113.0_deg), expected);
+	}
+
 	TEST_F(TileTest, hillshade)
 	{
 		DTEDTile tile(test_data_file("e141_s13.dt1"));
@@ -357,6 +483,38 @@ namespace
 
 		const auto generatedData = read_file_bytes(fs::path("./e141_s13_shade.pgm"));
 		const auto goldenData    = read_file_bytes(test_data_file("e141_s13_shade.pgm"));
+		EXPECT_EQ(goldenData, generatedData);
+	}
+
+	// Hillshade over K2 / the Karakoram (e076_n35, real SRTM 1-arcsec data, 2.3-8.5 km of relief). The e141_s13
+	// tile is nearly flat, so its shading is dominated by slope magnitude and barely exercises the aspect (slope
+	// facing direction) term -- a hillshade aspect bug is invisible there. This tile has extreme relief, so the
+	// aspect term dominates and the test actually covers it.
+	TEST_F(TileTest, hillshadeK2)
+	{
+		DTEDTile tile(test_data_file("e076_n35.dt2"));
+
+		{
+			auto          data = hillshade(&tile, arcseconds(9.0));
+			std::ofstream image("./e076_n35_shade.pgm", std::ios::binary);
+			if (!image)
+				throw std::runtime_error("Failed to open ./e076_n35_shade.pgm for write");
+
+			const std::string header = "P5\n# Generated from coordTest.exe\n" + std::to_string(data[0].size()) + " " + std::to_string(data.size()) + "\n255\n";
+			image.write(header.data(), static_cast<std::streamsize>(header.size()));
+
+			for (const auto& row : data)
+			{
+				image.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size()));
+			}
+		}
+
+		// compare to golden image
+		EXPECT_TRUE(fs::exists(fs::path("./e076_n35_shade.pgm")));
+		EXPECT_TRUE(fs::exists(test_data_file("e076_n35_shade.pgm")));
+
+		const auto generatedData = read_file_bytes(fs::path("./e076_n35_shade.pgm"));
+		const auto goldenData    = read_file_bytes(test_data_file("e076_n35_shade.pgm"));
 		EXPECT_EQ(goldenData, generatedData);
 	}
 
@@ -394,6 +552,70 @@ namespace
 		EXPECT_TRUE(TILE_MANAGER.isLoaded(-12.98_deg, 141.98_deg));
 	}
 
+	TEST_F(TileManagerTest, pointJustWestOfTileBoundaryStaysInItsCell)
+	{
+		auto& manager = DTEDTileManager::instance();
+		const degrees<> westOfEdge(std::nextafter(142.0, 141.0));
+		ASSERT_TRUE(manager.tile(-13_deg, 141_deg)->load());
+		EXPECT_TRUE(manager.exists(-13_deg, westOfEdge));
+		EXPECT_TRUE(manager.isLoaded(-13_deg, westOfEdge));
+	}
+
+	TEST_F(TileManagerTest, countsOnlyLoadedTiles)
+	{
+		auto& manager = DTEDTileManager::instance();
+		auto* tile    = manager.tile(-12.98_deg, 141.98_deg);
+		EXPECT_FALSE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(0u, manager.numLoadedTiles());
+		ASSERT_TRUE(tile->load());
+		EXPECT_EQ(1u, manager.numLoadedTiles());
+		ASSERT_TRUE(tile->clear());
+		EXPECT_FALSE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(0u, manager.numLoadedTiles());
+	}
+
+	TEST_F(TileManagerTest, probingMissingOrColdTilesDoesNotEvict)
+	{
+		auto& manager = DTEDTileManager::instance();
+		manager.setTileLimit(0);
+		EXPECT_FALSE(manager.isLoaded(37_deg, -115_deg));
+		manager.setTileLimit(1);
+		ASSERT_TRUE(manager.tile(-12.98_deg, 141.98_deg)->load());
+		EXPECT_FALSE(manager.isLoaded(-60_deg, 0_deg));
+		EXPECT_FALSE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_TRUE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(1u, manager.numLoadedTiles());
+	}
+
+	TEST_F(TileManagerTest, probingLoadedTilesDoesNotChangeEvictionOrder)
+	{
+		auto& manager = DTEDTileManager::instance();
+		manager.setTileLimit(2);
+		ASSERT_TRUE(manager.tile(-12.98_deg, 141.98_deg)->load());
+		ASSERT_TRUE(manager.tile(37_deg, -115_deg)->load());
+		EXPECT_TRUE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_EQ(2u, manager.numLoadedTiles());
+		ASSERT_TRUE(manager.tile(35_deg, 76_deg)->load());
+		EXPECT_TRUE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_TRUE(manager.isLoaded(35_deg, 76_deg));
+		EXPECT_FALSE(manager.isLoaded(-12.98_deg, 141.98_deg));
+	}
+
+	TEST_F(TileManagerTest, elevationAccessPromotesTileButInspectionDoesNot)
+	{
+		auto& manager = DTEDTileManager::instance();
+		manager.setTileLimit(2);
+		ASSERT_TRUE(manager.tile(-12.98_deg, 141.98_deg)->load());
+		ASSERT_TRUE(manager.tile(37_deg, -115_deg)->load());
+		(void)manager.elevation(-12.98_deg, 141.98_deg);
+		EXPECT_TRUE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_EQ(2u, manager.numLoadedTiles());
+		manager.setTileLimit(1);
+		EXPECT_TRUE(manager.isLoaded(-12.98_deg, 141.98_deg));
+		EXPECT_FALSE(manager.isLoaded(37_deg, -115_deg));
+		EXPECT_EQ(1u, manager.numLoadedTiles());
+	}
+
 	TEST_F(TileManagerTest, tile)
 	{
 		DTEDTileManager& TILE_MANAGER = DTEDTileManager::instance();
@@ -411,7 +633,7 @@ namespace
 		DTEDTile tile;
 
 		DTEDTileManager& TILE_MANAGER = DTEDTileManager::instance();
-		EXPECT_DOUBLE_EQ(TILE_MANAGER.maxNumTiles(), TILE_MANAGER.tileLimit());
+		EXPECT_EQ(TILE_MANAGER.maxNumTiles(), TILE_MANAGER.tileLimit());
 	}
 
 	TEST_F(TileManagerTest, setTileLimit)
@@ -419,7 +641,7 @@ namespace
 		DTEDTile tile;
 
 		DTEDTileManager& TILE_MANAGER = DTEDTileManager::instance();
-		EXPECT_DOUBLE_EQ(TILE_MANAGER.maxNumTiles(), TILE_MANAGER.tileLimit());
+		EXPECT_EQ(TILE_MANAGER.maxNumTiles(), TILE_MANAGER.tileLimit());
 		TILE_MANAGER.setTileLimit(100);
 		EXPECT_EQ(100, TILE_MANAGER.tileLimit());
 	}
