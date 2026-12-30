@@ -223,26 +223,25 @@ inline namespace coordinates
 		return convert<Frame, Axes>(point.point(), point.frameData()).magnitude();
 	}
 
-	/// Dot product in the common Cartesian axes, with respect to the left origin.
+	/// Dot product in the left point's nearest Cartesian frame, relative to its origin.
 	template<is_point PointLhs, is_point PointRhs>
 	auto dotProduct(const PointLhs& lhs, const PointRhs& rhs) -> decltype(pow<2>(std::get<2>(lhs.point())))
 	{
-		if (lhs.frameData() == rhs.frameData())
-		{
-			const auto [l, r] = dispatchers::cartesianPair(lhs, rhs);
-			return l.dot(r);
-		}
-
-		// A dot product of position vectors depends on the origin. Bring the right
-		// point back from the root to the left origin before multiplying.
+		static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between point types.");
 		using Left  = typename point_traits<PointLhs>::reference_frame;
 		using Right = typename point_traits<PointRhs>::reference_frame;
-		using Axes  = typename least_common_cartesian_ancestor<Left, Right>::type;
-		using Root  = typename lowest_base_frame<Left>::type;
+		using Axes  = typename least_common_cartesian_ancestor<Left, Left>::type;
 
-		const auto l = convert<Left, Axes>(lhs.point(), lhs.frameData(), lhs.frameData());
-		const auto r = convert<Right, Root>(rhs.point(), rhs.frameData(), rhs.frameData());
-		return l.dot(convert<Root, Axes>(r, FrameData{}, lhs.frameData()));
+		const auto left  = lhs.frameData();
+		const auto right = rhs.frameData();
+		const auto l     = convert<Left, Axes>(lhs.point(), left, left);
+		if (left.date == right.date && left.orientation == right.orientation)
+			return l.dot(convert<Right, Axes>(rhs.point(), right, left));
+
+		// At different epochs even a shared datum needs its frame tie at each date.
+		using Root = typename lowest_base_frame<Left>::type;
+		const auto r = convert<Right, Root>(rhs.point(), right, right);
+		return l.dot(convert<Root, Axes>(r, FrameData{}, left));
 	}
 
 	/// Cross product in the nearest shared Cartesian axes, or root axes for different frame data.

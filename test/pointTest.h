@@ -312,12 +312,42 @@ namespace
 		EXPECT_EQ(0_m2, east.dotProduct(north));
 		EXPECT_EQ(product, coordinates::crossProduct(east, north));
 
+		// A shared origin preserves offsets smaller than the spacing of ECEF coordinates.
+		const East up(0_ft, 0_ft, 1_ft, origin);
+		const North tiny(0_m, 0_m, -1e-10_m, origin);
+		const auto area = up.dotProduct(tiny);
+		static_assert(std::same_as<decltype(area), const decltype(pow<2>(1_ft))>);
+		EXPECT_NEAR(area.raw(), 1e-10 / 0.3048, 1e-24);
+
 		// A geodetic point projects to Cartesian lengths before forming the product.
 		const PositionECEF<datums::ITRS2008> axis(0_m, 1_m, 0_m);
 		const auto [xx, yy, zz] = origin.crossProduct(axis);
 		EXPECT_EQ(0_m2, xx);
 		EXPECT_EQ(0_m2, yy);
 		EXPECT_EQ(6378137_m2, zz);
+	}
+
+	TEST_F(PointTest, dotProductUsesTheLeftOriginAcrossRepresentations)
+	{
+		const ENU low(0_m, 0_m, 1_m, 0_deg, 0_deg, 0_m, 2024_yr);
+		const ENU high(0_m, 0_m, 2_m, 0_deg, 0_deg, 10_m, 2024_yr);
+		const ECEF xyz = high;
+		const LLA geodetic(0_deg, 0_deg, 12_m, 2024_yr);
+
+		// The right point is 12 m above the left origin, even with matching frame data.
+		EXPECT_EQ(12_m2, low.dotProduct(high));
+		EXPECT_EQ(12_m2, low.dotProduct(xyz));
+		EXPECT_EQ(12_m2, low.dotProduct(geodetic));
+		EXPECT_UNITS_NEAR(12_m2, AER(low).dotProduct(xyz), 1e-12_m2);
+
+		// Changing the left origin changes both position vectors.
+		EXPECT_EQ(-18_m2, high.dotProduct(low));
+		EXPECT_EQ(6378149_m * 6378138_m, xyz.dotProduct(low));
+		EXPECT_EQ(6378149_m * 6378138_m, geodetic.dotProduct(low));
+
+		using Mount = BodyFrame<ENU::reference_frame, Offset<0_m, 0_m, 10_m>>;
+		const Coordinate<Mount, CartesianTuple> mounted(0_m, 0_m, 2_m, 2024_yr);
+		EXPECT_EQ(-18_m2, coordinates::dotProduct(mounted, low));
 	}
 
 	TEST_F(PointTest, equalOffsetsAtDifferentOriginsAreDifferentPoints)
@@ -354,6 +384,11 @@ namespace
 		EXPECT_TRUE(first != last);
 		EXPECT_NEAR(coordinates::distance(first, last).raw(), expected, 3e-9);
 		EXPECT_NEAR(coordinates::distanceSquared(last, first).raw(), expected * expected, 2e-11);
+
+		// North is +Z here. The two points lie 0.5 mm either side of the 2015 origin.
+		const PositionENU<datums::ITRS2014> north(0_m, 1_m, 0_m, 0_deg, 0_deg, 0_m, 2015_yr);
+		EXPECT_UNITS_NEAR(0.0005_m2, north.dotProduct(first), 1e-12_m2);
+		EXPECT_UNITS_NEAR(-0.0005_m2, north.dotProduct(last), 1e-12_m2);
 	}
 
 	TEST_F(PointTest, plus)
