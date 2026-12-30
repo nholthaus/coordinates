@@ -678,6 +678,18 @@ inline namespace coordinates
 		concept has_tuple_type = is_specialization_of<std::tuple, typename Traits<T>::tuple_type>::value
 		                      || is_specialization_of<Vector3, typename Traits<T>::tuple_type>::value;
 
+		// A time-dependent edge can require explicit data without adding state to every point.
+		template<class Frame>
+		struct conversion_metadata { using type = FrameData; };
+
+		template<class Frame>
+		    requires requires { typename Frame::conversion_data; }
+		struct conversion_metadata<Frame> { using type = typename Frame::conversion_data; };
+
+		template<class Frame, class Data>
+		concept accepts_conversion_data = !requires { typename Frame::conversion_data; } ||
+		                                  std::same_as<std::remove_cvref_t<Data>, typename Frame::conversion_data>;
+
 		/**
 		 * @brief		Tests that a class has a `convertToBaseFrame` static function.
 		 * @details		The requirements are:
@@ -686,7 +698,7 @@ inline namespace coordinates
 		 * 				- is static
 		 */
 		template<class Frame>
-		concept has_convertToBaseFrame = requires(const typename frame_traits<Frame>::tuple_type& p, const FrameData& f) {
+		concept has_convertToBaseFrame = requires(const typename frame_traits<Frame>::tuple_type& p, const typename conversion_metadata<Frame>::type& f) {
 			{ Frame::convertToBaseFrame(p, f) } -> std::same_as<typename frame_traits<typename frame_traits<Frame>::base_frame_type>::tuple_type>;
 		};
 
@@ -699,7 +711,7 @@ inline namespace coordinates
 		 */
 		template<class Frame>
 		concept has_convertFromBaseFrame =
-		        requires(const typename frame_traits<typename frame_traits<Frame>::base_frame_type>::tuple_type& p, const FrameData& f) {
+		        requires(const typename frame_traits<typename frame_traits<Frame>::base_frame_type>::tuple_type& p, const typename conversion_metadata<Frame>::type& f) {
 			        { Frame::convertFromBaseFrame(p, f) } -> std::same_as<typename frame_traits<Frame>::tuple_type>;
 		        };
 
@@ -969,7 +981,7 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires is_same_frame<FrameFrom, FrameTo>
-		frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData&)
+		constexpr frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData&)
 		{
 			return typename frame_traits<FrameTo>::tuple_type(std::get<0>(p), std::get<1>(p), std::get<2>(p));
 			// this should handle unit conversions if necessary
@@ -981,7 +993,7 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires(!is_same_frame<FrameFrom, FrameTo>) && has_convertToBaseFrame_with<FrameFrom, FrameData>
-		frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
+		constexpr frame_traits<FrameTo>::tuple_type convertToBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
 		{
 			using NextFrameFrom = typename frame_traits<FrameFrom>::base_frame_type;
 			return convertToBase<NextFrameFrom, FrameTo>(FrameFrom::convertToBaseFrame(p, f), f);
@@ -993,7 +1005,7 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires is_same_frame<FrameFrom, FrameTo>
-		frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData&)
+		constexpr frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData&)
 		{
 			return typename frame_traits<FrameTo>::tuple_type(std::get<0>(p), std::get<1>(p), std::get<2>(p));
 			// this should handle unit conversions if necessary
@@ -1005,7 +1017,7 @@ inline namespace coordinates
 		 */
 		template<class FrameFrom, class FrameTo, class FrameData>
 		    requires(!is_same_frame<FrameFrom, FrameTo>) && has_convertFromBaseFrame_with<FrameTo, FrameData>
-		frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
+		constexpr frame_traits<FrameTo>::tuple_type convertFromBase(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameData& f)
 		{
 			using NextFrameTo = typename frame_traits<FrameTo>::base_frame_type;
 			return FrameTo::convertFromBaseFrame(convertFromBase<FrameFrom, NextFrameTo>(p, f), f);
@@ -1025,7 +1037,8 @@ inline namespace coordinates
 	 * @tparam		FrameDataTo
 	 */
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
-	frame_traits<FrameTo>::tuple_type
+	    requires(traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
+	constexpr frame_traits<FrameTo>::tuple_type
 	convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom, const FrameDataTo& frameDataTo)
 	{
 		using IntermediateFrame = least_common_ancestor<FrameFrom, FrameTo>::type;
@@ -1051,13 +1064,26 @@ inline namespace coordinates
 	}
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
+	    requires(traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
 	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, FrameDataFrom{}, FrameDataTo{}); }
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
-	    requires(std::is_constructible_v<FrameDataTo, FrameDataFrom>)
+	    requires(std::is_constructible_v<FrameDataTo, FrameDataFrom> && traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
 	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, frameDataFrom, FrameDataTo(frameDataFrom)); }
+
+	// A direct edge with its own metadata only needs that one input.
+	template<is_frame_of_reference From, is_frame_of_reference To, class Data>
+	    requires((std::same_as<typename frame_traits<From>::base_frame_type, To> && std::same_as<Data, typename From::conversion_data>) ||
+	             (std::same_as<typename frame_traits<To>::base_frame_type, From> && std::same_as<Data, typename To::conversion_data>))
+	[[nodiscard]] constexpr typename frame_traits<To>::tuple_type convert(const typename frame_traits<From>::tuple_type& p, const Data& at)
+	{
+		if constexpr (std::same_as<typename frame_traits<From>::base_frame_type, To>)
+			return convert<From, To>(p, at, FrameData{});
+		else
+			return convert<From, To>(p, FrameData{}, at);
+	}
 
 	// Convert each axis before entering the frame graph. MSVC 19.52 /O2 can reuse
 	// the second angle for both axes when this step is inlined into the projection.

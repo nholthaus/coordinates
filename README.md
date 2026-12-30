@@ -704,6 +704,40 @@ meters<> altitudeMSL = point.toOrthometricHeight().to<meters<>>();
 
 ---
 
+## Earth rotation
+
+For a spin-only view of Earth, supply the elapsed UT1 time from J2000 (JD 2451545.0).
+The same rotation works for every point at that instant.
+
+```cpp
+using Datum = horizontalDatums::WGS84_G1674;
+using Fixed = ECEFFrame<Datum>;
+using Inertial = ECIFrame<Datum>;
+
+const EarthRotation at(6_hr);
+const CartesianTuple site(6378137_m, 0_m, 0_m);
+const auto inertial = convert<Fixed, Inertial>(site, at);
+const auto back = convert<Inertial, Fixed>(inertial, at);
+```
+
+Earth-fixed +X rotates east around the common north pole. For a longer path,
+pass each endpoint's metadata to the usual conversion, for example
+`convert<Geodetic3DFrame<WGS84_G1674>, Inertial>(lla.point(), lla.frameData(), at)`.
+The observation year for a datum transformation is independent of UT1.
+
+`earth::rotationAngle(elapsed)` returns radians in [0, 2 pi) using
+[IAU 2000 Resolution B1.8](https://www.iers.org/SharedDocs/Publikationen/EN/IERS/Publications/tn/TechnNote29/tn29.pdf?__blob=publicationFile&v=1#page=133).
+The [reference checks](test/suites/inertialtest.cpp) include [ERFA's UT1 case](https://github.com/liberfa/erfa/blob/master/src/t_erfa_c.c#L3434-L3436)
+and compare angles within 10^-12 radians at the tested epochs. The model omits precession,
+nutation, frame bias and polar motion. The caller handles UTC, leap seconds and UT1 corrections.
+The nominal WGS84 rate is 7.292115 x 10^-5 rad/s along +Z.
+
+A position rotation alone cannot convert a velocity between moving frames.
+Use `tangentialVelocity(omega, offset)` for the velocity due to rotation.
+`coriolisAcceleration(omega, velocity)` gives the positive transport term 2 omega x v.
+`centrifugalAcceleration(omega, offset)` gives the outward apparent acceleration.
+Use the same axes, local origin and observation date for both inputs.
+
 ## Station Motion
 
 A datum conversion expresses a position in another frame at the observation date.
