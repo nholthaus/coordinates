@@ -202,8 +202,8 @@ int main(int argc, char** argv)
 
 	HillshadeCanvas    canvas(&tile, 9.0_arcsec);
 	const TileMetadata meta = tile.metadata();
-	const degrees<>    swLat = meta.southwestLatitude(), neLat = meta.northeastLatitude();
-	const degrees<>    swLon = meta.southwestLongitude(), neLon = meta.northeastLongitude();
+	const angles::Latitude  swLat = meta.southwestLatitude(), neLat = meta.northeastLatitude();
+	const angles::Longitude swLon = meta.southwestLongitude(), neLon = meta.northeastLongitude();
 
 	// The hard-mounted wing pod: half-way out the right wing (2.5 m), boresight 55 deg below the forward axis
 	// and canted 30 deg right of the nose. As a CHILD entity's mount, the offset places the pod and the mount
@@ -246,15 +246,16 @@ int main(int argc, char** argv)
 		const FlightAttitude att = maneuver(perStep * static_cast<double>(i), angularRate);
 
 		// Advance the aircraft along its heading over the ellipsoid with the direct-geodesic solver.
-		acLla = geodesicDirect(acLla, att.yaw, speed * dt).destination();
-		acLla.setAltitude(6000.0_m);
-		const degrees<> lat = acLla.latitude().to<degrees<>>(), lon = acLla.longitude().to<degrees<>>();
+		acLla = acLla.destination(att.yaw, speed * dt);
+		const auto lat = acLla.latitude();
+		const auto lon = acLla.longitude();
 		if (lat < swLat || lat > neLat || lon < swLon || lon > neLon)
 			break;
 
 		// The aircraft entity at this pose, with the pod attached as a rigid child. The pod's ray resolves to
 		// world through the parent chain -- no hand-rolled body->wing->ECEF composition.
-		Entity<Wgs>  aircraft(PositionECEF<Wgs>(acLla), Pose(PositionECEF<Wgs>(acLla).point(), nedToEcefAttitude(acLla, att.yaw, att.pitch, att.roll)));
+		const auto   attitude = nedToEcefAttitude(acLla, att.yaw, att.pitch, att.roll);
+		Entity<Wgs>  aircraft(acLla, attitude);
 		Entity<Wgs>& pod = aircraft.attach(podMount);
 		const auto   result = cast(pod.ray());
 
@@ -280,7 +281,7 @@ int main(int argc, char** argv)
 		{
 			const radians<>      clock   = radians<>(2.0 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(footprint.size()));
 			const CartesianTuple edge    = {m * cosA, m * sinA * cos(clock), m * sinA * sin(clock)};
-			const auto           edgeHit = cast(Ray<Entity<Wgs>::frame_type>::fromPose(pod.pose(), edge));
+			const auto           edgeHit = cast(pod.ray(edge));
 			if (!edgeHit)
 				++missingEdges;
 			else if (*edgeHit)

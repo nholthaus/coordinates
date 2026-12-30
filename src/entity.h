@@ -45,6 +45,7 @@
 //	INCLUDES
 //------------------------
 
+#include <concepts>
 #include <memory>
 #include <vector>
 
@@ -190,6 +191,13 @@ inline namespace coordinates
 		{
 		}
 
+		/// Supply a body-to-ECEF attitude directly. The position already gives the translation.
+		explicit constexpr Entity(const position_type& position, const std::same_as<rotation::Quaternion> auto& attitude,
+		                          const velocity_type& velocity = {}, const rate_type& angularRate = {})
+		    : Entity(position, Pose({}, attitude), velocity, angularRate)
+		{
+		}
+
 		/// Deep copy: clones the whole child subtree and re-points each clone's parent to this new tree, so a
 		/// copied entity is a fully independent rigid body (no child dangles back to the original). The `m_parent`
 		/// of the copy itself is left null -- a copy is a fresh root until re-attached.
@@ -301,6 +309,15 @@ inline namespace coordinates
 		[[nodiscard]] constexpr const velocity_type& velocity() const { return m_velocity; }       ///< linear velocity (ECEF frame)
 		[[nodiscard]] constexpr const rate_type&     angularRate() const { return m_angularRate; } ///< body angular rate
 
+		/// Every rigid mount shares the assembly's angular rate, expressed here in ECEF axes.
+		[[nodiscard]] constexpr rate_type worldAngularRate() const
+		{
+			const auto& root = assemblyRoot();
+			rate_type rate(root.m_pose.rotateDirection(root.m_angularRate.components()));
+			rate.setFrameData(root.m_position.frameData());
+			return rate;
+		}
+
 		//////////////////////////////////////////////////////////////////////////
 		//		CHILDREN (rigid attachment -- the entity tree is the rigid body)
 		//////////////////////////////////////////////////////////////////////////
@@ -361,11 +378,13 @@ inline namespace coordinates
 		//		RAYS & VISIBILITY (derived; minimal inputs)
 		//////////////////////////////////////////////////////////////////////////
 
-		/// The boresight ray the entity looks along -- its world pose's forward (+x) axis from its world position.
-		/// Takes nothing: the entity already knows where it is and where it points.
-		[[nodiscard]] Ray<frame_type> ray() const
+		/// The boresight points along the body's forward (+x) axis.
+		[[nodiscard]] Ray<frame_type> ray() const { return ray(CartesianTuple(1_m, 0_m, 0_m)); }
+
+		/// Resolve a body direction at the assembly's observation date, including all mount rotations.
+		[[nodiscard]] Ray<frame_type> ray(const CartesianTuple& bodyDirection) const
 		{
-			return Ray<frame_type>::fromPose(pose(), CartesianTuple(1_m, 0_m, 0_m), rootPosition().date());
+			return Ray<frame_type>::fromPose(pose(), bodyDirection, rootPosition().date());
 		}
 
 		/// The boresight ray expressed in another entity's frame.
@@ -523,13 +542,15 @@ inline namespace coordinates
 		}
 
 	private:
-		[[nodiscard]] constexpr const position_type& rootPosition() const
+		[[nodiscard]] constexpr const Entity& assemblyRoot() const
 		{
 			const Entity* root = this;
 			while (root->m_parent)
 				root = root->m_parent;
-			return root->m_position;
+			return *root;
 		}
+
+		[[nodiscard]] constexpr const position_type& rootPosition() const { return assemblyRoot().m_position; }
 
 		//	----------------------------------------------------------------------------
 		//	FUNCTION: localPose [private]

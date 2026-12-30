@@ -247,6 +247,39 @@ inline namespace coordinates
 		EXPECT_THROW((void)sensor.derivative(), std::logic_error);
 	}
 
+	TEST_F(EntityTest, rigidMountsShareTheWorldRateButPointAlongTheirOwnAxes)
+	{
+		using Body = Entity<Wgs>;
+		const PositionGeodetic<Wgs> site(0_deg, 0_deg, 0_m, 2024.25_yr);
+		const auto yaw = rotation::toQuaternion(rotation::EulerAngles(90_deg, 0_deg, 0_deg));
+		const auto zero = 0_rad / 1_s;
+		Body aircraft(site, yaw, {10_mps, 0_mps, 0_mps}, {2_rad / 1_s, zero, zero});
+		auto& wing = aircraft.attach({CartesianTuple(2_m, 0_m, 0_m), Pose({}, yaw)});
+		auto& pod = wing.attach(CartesianTuple(3_m, 0_m, 0_m));
+
+		// Aircraft X maps to world Y. The second yaw changes the pod's axes only.
+		const auto rate = aircraft.worldAngularRate();
+		static_assert(std::same_as<decltype(rate), const AngularRateVector<Body::frame_type>>);
+		EXPECT_EQ(aircraft.angularRate().components().x(), 2_rad / 1_s);
+		EXPECT_NEAR(rate.components().x().value(), 0.0, 1e-12);
+		EXPECT_NEAR(rate.components().y().value(), 2.0, 1e-12);
+		EXPECT_NEAR(rate.components().z().value(), 0.0, 1e-12);
+		const auto mounted = pod.worldAngularRate();
+		EXPECT_EQ(mounted.date(), site.date());
+		EXPECT_EQ(mounted.components(), rate.components());
+
+		// Two quarter turns take the pod's +Y to world -Y. Normalize the 3-4-5 edge.
+		const CartesianTuple edge(0_m, 4_m, 3_m);
+		const auto beam = pod.ray(edge);
+		static_assert(std::same_as<decltype(beam), const RayECEF<Wgs>>);
+		EXPECT_EQ(beam.origin().date(), site.date());
+		EXPECT_EQ(beam.direction().date(), site.date());
+		const auto hit = beam.pointAt(5_m);
+		EXPECT_UNITS_NEAR(6378134_m, hit.x(), 1e-8_m);
+		EXPECT_UNITS_NEAR(-2_m, hit.y(), 1e-9_m);
+		EXPECT_UNITS_NEAR(3_m, hit.z(), 1e-9_m);
+	}
+
 #if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
 	template<class View, class Beam>
 	concept Marchable = requires(const View& view, const Beam& beam) {
