@@ -10,7 +10,7 @@ The [changelog](../CHANGELOG.md) records changes for consumers.
 - Five [position aliases](ROADMAP-coordinate-collapse.md) share a `Coordinate` implementation. Free vectors rotate without translation. [Geodetic quantities](ROADMAP-strong-typed-kinds.md) distinguish heights, bearings and surface distances at the public interface.
 - [Rotation](../lib/rotation.h), [fixed mounts](../src/bodyFrame.h), [poses](../src/pose.h) and [entities](../src/entity.h) cover fixed and moving assemblies. The rotation and body tests include constant-evaluation checks.
 - [Station motion](../src/stationMotion.h), [prediction](../src/motionPrediction.h) and [survey reconciliation](../src/reconciliation.h) use explicit dates and supplied data. [Quadratic grids](../src/shiftGrid.h) reject extrapolation.
-- [Terrain](../src/terrain.h) supports selected sources. The checked path distinguishes missing coverage from measured zero. [Visibility](../src/lineOfSight.h) samples through the range limit. [Maps](maps.md) combine projected data, terrain and overlays.
+- [Terrain](../src/terrain.h) supports selected sources. The checked path distinguishes missing coverage from measured zero. [Visibility](../src/lineOfSight.h) samples through the range limit. [Maps](maps.md) combine projected data, terrain and overlays. The [globe](globe.md) draws geographic layers and timed tracks on an ellipsoid.
 - [CI](../.github/workflows/ci.yaml) exercises MSVC, Clang, GCC, sanitizers, Eigen, disabled data features and an installed consumer. [Current runs](https://github.com/nholthaus/coordinates/actions/workflows/ci.yaml?query=branch%3Aintegration%2F2.0.0) show results by revision.
 
 ## Requests

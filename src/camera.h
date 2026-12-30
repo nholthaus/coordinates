@@ -146,7 +146,8 @@ inline namespace coordinates
 						{
 							return (u * y - v * x) / (u - v);
 						};
-						(u < 0 ? a : b) = {atPlane(a.row, b.row), atPlane(a.column, b.column), atPlane(a.depth, b.depth)};
+						const Projection crossing{atPlane(a.row, b.row), atPlane(a.column, b.column), atPlane(a.depth, b.depth)};
+						(u < 0 ? a : b) = crossing;
 					}
 					return true;
 				};
