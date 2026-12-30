@@ -77,6 +77,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-19 clang-tools-19 llvm-19-tools ninja-build
 
+      # Exercise the optional reader with real GDAL, keeping the other builds independent of it.
+      - name: Install GeoTIFF support
+        if: matrix.name == 'ubuntu-gcc' && matrix.config == 'Release'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgdal-dev
+          echo "GEOTIFF=ON" >> "$GITHUB_ENV"
+
       # Required when using cl.exe with Ninja on windows
       - name: Setup MSVC dev cmd
         if: matrix.name == 'windows-msvc'
@@ -88,6 +96,7 @@ jobs:
           cmake -S . -B build \
             -G "Ninja" \
             -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
+            -DCOORDINATES_ENABLE_GEOTIFF="${GEOTIFF:-OFF}" \
             -DBUILD_TESTING=ON \
             -DCMAKE_C_COMPILER=${{ matrix.c_compiler }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx_compiler }} \
