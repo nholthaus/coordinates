@@ -31,12 +31,18 @@
 // construct with the image size, then `lookAt(eye, target)`; `project(worldPoint)` returns the pixel. The
 // camera derives its own right/up/forward basis and its focal length from the field of view, so the caller
 // never assembles a projection by hand. A point at or behind the lens projects to the off-image sentinel
-// `Pixel{-1, -1}`, which the caller tests with `sees()`.
+// `Pixel{-1, -1}`. Project a pair of points to clip their connecting segment to the image.
 //
 //--------------------------------------------------------------------------------------------------
 
 #ifndef camera_h
 #define camera_h
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <utility>
 
 #include <units.h>
 
@@ -66,8 +72,8 @@ inline namespace coordinates
 			//		CONSTRUCTORS
 			//////////////////////////////////////////////////////////////////////////
 
-			/// A camera for a `width` x `height` image with an optional horizontal-plus-vertical field of view
-			/// (default 48 deg). The camera starts at the origin looking down +x; call `lookAt` to place it.
+			/// A camera for a `width` x `height` image with an optional vertical field of view
+			/// (default 48 deg). The initial view faces +x with +y right and -z up, as in `lookAt`.
 			explicit Camera(int width, int height, degrees<> fieldOfView = 48.0_deg)
 			    : m_width(width)
 			    , m_height(height)
@@ -109,30 +115,95 @@ inline namespace coordinates
 			//		PROJECTION
 			//////////////////////////////////////////////////////////////////////////
 
-			/// Project a world-frame point to a pixel. Returns `Pixel{-1, -1}` when the point is at or behind the
-			/// lens (test with `sees`).
+			/// Project a world point, preserving off-image addresses. A point at or behind
+			/// the eye or outside the integer range returns Pixel{-1, -1}.
 			[[nodiscard]] Pixel project(const CartesianTuple& world) const
 			{
-				const CartesianTuple relative = world - m_eye;
-				const meters<>       depth    = relative.dot(m_forward);
-				if (depth <= 0.0_m)
-					return Pixel{-1, -1};
-				const auto right = relative.dot(m_right) / depth * m_focal;
-				const auto up    = relative.dot(m_up) / depth * m_focal;
-				return Pixel{static_cast<int>(round(m_height / 2.0 - up / 1.0_px)),
-				             static_cast<int>(round(m_width / 2.0 + right / 1.0_px))};
+				const auto p = projective(world);
+				if (!(p.depth > 0))
+					return {-1, -1};
+				return pixel(p);
 			}
 
-			/// True if a projected pixel is a real (on-lens) sample rather than the behind-the-lens sentinel.
-			[[nodiscard]] static bool sees(Pixel p) { return p.row >= 0; }
+			/// Clip a segment before dividing by depth. Only positive depths are visible.
+			/// An edge through the eye projects to the single visible direction.
+			[[nodiscard]] std::optional<std::pair<Pixel, Pixel>> project(const CartesianTuple& first, const CartesianTuple& last) const
+			{
+				auto a = projective(first), b = projective(last);
+				if (m_width <= 0 || m_height <= 0 || !(a.depth > 0 || b.depth > 0))
+					return {};
+
+				// Signed distances to each side of the viewing pyramid are linear
+				// along the segment. Keep the endpoint inside each half-space.
+				auto clip = [&](double u, double v)
+				{
+					if (!std::isfinite(u) || !std::isfinite(v) || (u < 0 && v < 0))
+						return false;
+					if (u < 0 || v < 0)
+					{
+						// At the lens plane the depth numerator cancels exactly.
+						const auto atPlane = [=](double x, double y)
+						{
+							return (u * y - v * x) / (u - v);
+						};
+						(u < 0 ? a : b) = {atPlane(a.row, b.row), atPlane(a.column, b.column), atPlane(a.depth, b.depth)};
+					}
+					return true;
+				};
+				// The first and last pixels each extend half a pixel beyond their centres.
+				if (!clip(a.depth, b.depth) || !clip(a.row + 0.5 * a.depth, b.row + 0.5 * b.depth) ||
+				    !clip((m_height - 0.5) * a.depth - a.row, (m_height - 0.5) * b.depth - b.row) ||
+				    !clip(a.column + 0.5 * a.depth, b.column + 0.5 * b.depth) ||
+				    !clip((m_width - 0.5) * a.depth - a.column, (m_width - 0.5) * b.depth - b.column) || !(a.depth > 0 || b.depth > 0))
+					return {};
+				const auto address = [&](const Projection& p)
+				{
+					const auto sample = pixel(p);
+					return Pixel{std::clamp(sample.row, 0, m_height - 1), std::clamp(sample.column, 0, m_width - 1)};
+				};
+				return std::pair{address(a.depth > 0 ? a : b), address(b.depth > 0 ? b : a)};
+			}
+
+			/// A nonnegative pixel address. Check width and height separately for image membership.
+			[[nodiscard]] static bool sees(Pixel p)
+			{
+				return p.row >= 0 && p.column >= 0;
+			}
 
 		private:
+			struct Projection
+			{
+				double row, column, depth;
+			};
+
+			// Homogeneous pixel coordinates. The common denominator is forward depth.
+			[[nodiscard]] Projection projective(const CartesianTuple& world) const
+			{
+				const auto   relative = world - m_eye;
+				const double depth    = relative.dot(m_forward).raw();
+				return {m_height / 2.0 * depth - relative.dot(m_up).raw() * m_focal.raw(),
+				        m_width / 2.0 * depth + relative.dot(m_right).raw() * m_focal.raw(),
+				        depth};
+			}
+
+			[[nodiscard]] static Pixel pixel(Projection p)
+			{
+				const double   row = std::round(p.row / p.depth), column = std::round(p.column / p.depth);
+				constexpr auto fits = [](double x)
+				{
+					return x >= std::numeric_limits<int>::lowest() && x <= (std::numeric_limits<int>::max)();
+				};
+				if (!(fits(row) && fits(column)))
+					return {-1, -1};
+				return {static_cast<int>(row), static_cast<int>(column)};
+			}
+
 			int                      m_width{0};
 			int                      m_height{0};
 			CartesianTuple           m_eye{0.0_m, 0.0_m, 0.0_m};
 			Vector3<dimensionless<>> m_forward{1.0, 0.0, 0.0};
 			Vector3<dimensionless<>> m_right{0.0, 1.0, 0.0};
-			Vector3<dimensionless<>> m_up{0.0, 0.0, 1.0};
+			Vector3<dimensionless<>> m_up{0.0, 0.0, -1.0};
 			raster::pixels<>         m_focal{1.0};
 		};
 	}    // namespace topography

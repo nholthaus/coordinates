@@ -72,6 +72,37 @@ inline namespace coordinates
 		EXPECT_UNITS_NEAR(0.0_m, camera.eye().z(), 1e-12_m);
 	}
 
+	TEST_F(CameraTest, defaultAndAimedViewsAgree)
+	{
+		Camera               camera(100, 100, 90_deg);
+		const CartesianTuple point(10_m, 2_m, -1_m);
+		const auto           initial = camera.project(point);
+		EXPECT_EQ(45, initial.row);
+		EXPECT_EQ(60, initial.column);
+		camera.lookAt({0_m, 0_m, 0_m}, {1_m, 0_m, 0_m});
+		EXPECT_EQ(initial.row, camera.project(point).row);
+		EXPECT_EQ(initial.column, camera.project(point).column);
+	}
+
+	TEST_F(CameraTest, clipBeforeDividingByForwardDepth)
+	{
+		const Camera         camera(100, 100, 90_deg);
+		const CartesianTuple center(10_m, 0_m, 0_m);
+		const auto           crossing = camera.project(center, {-1_m, 1_m, 0_m});
+		ASSERT_TRUE(crossing);
+		EXPECT_EQ(50, crossing->first.column);
+		EXPECT_EQ(99, crossing->second.column);
+		EXPECT_EQ(50, crossing->second.row);
+		const auto throughEye = camera.project({-1_m, 0_m, 0_m}, center);
+		ASSERT_TRUE(throughEye);
+		EXPECT_EQ(50, throughEye->first.column);
+		EXPECT_EQ(50, throughEye->second.column);
+		EXPECT_FALSE(camera.project({-1_m, 0_m, 0_m}, {0_m, 1_m, 1_m}));
+		EXPECT_FALSE(camera.project({1_m, 2_m, 0_m}, {1_m, 3_m, 1_m}));
+		EXPECT_FALSE(Camera::sees(camera.project({1e-12_m, 1_m, 0_m})));
+		EXPECT_EQ(50, camera.project({1e-12_m, 0_m, 0_m}).column);
+	}
+
 	// sees() accepts an on-lens pixel and rejects the behind-the-lens sentinel.
 	TEST_F(CameraTest, seesAcceptsOnLensRejectsSentinel)
 	{
@@ -81,6 +112,7 @@ inline namespace coordinates
 		EXPECT_FALSE(Camera::sees(Pixel{-1, -1}));
 		// Any negative row is off-lens by the same rule.
 		EXPECT_FALSE(Camera::sees(Pixel{-5, 100}));
+		EXPECT_FALSE(Camera::sees(Pixel{100, -5}));
 	}
 
 	// A point on the boresight projects to the image center.

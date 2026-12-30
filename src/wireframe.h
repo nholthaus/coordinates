@@ -37,8 +37,6 @@
 #ifndef wireframe_h
 #define wireframe_h
 
-#include <ranges>
-
 #include "camera.h"
 #include "color.h"
 #include "frameOfReference.h"
@@ -54,11 +52,8 @@ inline namespace coordinates
 		//	FUNCTION: drawPolyline [free]
 		//----------------------------------------------------------------------------------------------------------------------
 		/// @brief		Draw a body-frame polyline, posed into the world, through a camera onto an image as a closed loop.
-		/// @details	Each body point is posed by `pose` and projected to a pixel; consecutive projected pixels -- and
-		///				the last back to the first -- are stroked (two pixels thick for crispness), skipping any edge
-		///				with an endpoint behind the lens. The shape is defined once in body axes; drawing it at any
-		///				attitude is just a different `pose`, so the projection foreshortens and rotates it for free. The
-		///				edges are the pixels zipped with themselves rotated by one, which closes the loop.
+		/// @details	Pose each edge in the world, clip it to the visible part of the image and stroke it
+		///				two pixels thick. A segment with one endpoint behind the eye can still be visible.
 		/// @param[in,out]	image	the image to draw onto.
 		/// @param[in]		camera	the camera projecting world points to pixels.
 		/// @param[in]		pose	the rigid transform placing the body-frame polyline in the world.
@@ -67,18 +62,20 @@ inline namespace coordinates
 		//----------------------------------------------------------------------------------------------------------------------
 		inline void drawPolyline(Image& image, const Camera& camera, const Pose& pose, const CartesianVector& polyline, Color color)
 		{
-			const auto toPixel = [&](const CartesianTuple& p) { return camera.project(pose.transformPoint(p)); };
+			if (polyline.empty())
+				return;
+			auto previous = pose.transformPoint(polyline.back());
 
-			// Each edge joins vertex i to the next, the last wrapping back to the first, closing the loop.
-			for (const std::size_t i : std::views::iota(std::size_t{0}, polyline.size()))
+			for (const auto& point : polyline)
 			{
-				const Pixel a = toPixel(polyline[i]);
-				const Pixel b = toPixel(polyline[(i + 1) % polyline.size()]);
-				if (Camera::sees(a) && Camera::sees(b))
+				const auto current = pose.transformPoint(point);
+				if (const auto edge = camera.project(previous, current))
 				{
+					const auto [a, b] = *edge;
 					image.line(a, b, color);
 					image.line({a.row + 1, a.column}, {b.row + 1, b.column}, color);
 				}
+				previous = current;
 			}
 		}
 

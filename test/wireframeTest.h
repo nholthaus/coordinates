@@ -98,6 +98,28 @@ inline namespace coordinates
 		EXPECT_GT(nonBackgroundPixels(image), 0u);
 	}
 
+	TEST_F(WireframeTest, visiblePortionReachesAllFourEdges)
+	{
+		const Camera camera(100, 80, 90_deg);
+		Image        image(camera, background);
+		// Both endpoints of each segment project outside the image.
+		drawPolyline(image, camera, Pose::identity(), {{10_m, 0_m, -15_m}, {10_m, 0_m, 15_m}}, stroke);
+		drawPolyline(image, camera, Pose::identity(), {{10_m, -15_m, 0_m}, {10_m, 15_m, 0_m}}, stroke);
+
+		const auto marked = [&](int row, int column)
+		{
+			const auto i = static_cast<std::size_t>(row * image.columns() + column) * 3;
+			return image.rgb()[i + 1] == stroke.g;
+		};
+		EXPECT_TRUE(marked(0, 50));
+		EXPECT_TRUE(marked(79, 50));
+		EXPECT_TRUE(marked(40, 0));
+		EXPECT_TRUE(marked(40, 99));
+		EXPECT_TRUE(marked(40, 50));
+		EXPECT_FALSE(marked(0, 0));
+		EXPECT_EQ(80u + 2u * 99u, nonBackgroundPixels(image));
+	}
+
 	// A polyline entirely behind the lens leaves every pixel at the background: no edge has two on-lens endpoints.
 	TEST_F(WireframeTest, allBehindLensLeavesImageUnchanged)
 	{
