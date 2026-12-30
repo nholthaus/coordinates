@@ -63,6 +63,7 @@ inline namespace coordinates
 		G sin(1.3591666666666669_deg, 103.98944444444444_deg, 0.0_m);
 
 		auto result = geodesicInverse(jfk, sin);
+		EXPECT_FALSE(result.usedSphericalFallback());
 
 		// GeodSolve -i -: -p 0 output:
 		//   003:18:29.9 177:29:09.2 15347628
@@ -86,6 +87,54 @@ inline namespace coordinates
 
 		// Expected final bearing from GeodSolve output.
 		EXPECT_UNITS_NEAR(177.48588888888887_deg, direct.finalBearing(), 1.0e-4_deg);
+	}
+
+	TEST_F(GeodesicTest, sphericalFallbackIsExplicit)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		static_assert(!GeodesicInverseResult().usedSphericalFallback());
+		static_assert(!GeodesicInverseResult(1_m, 90_deg, 90_deg).usedSphericalFallback());
+		const G start(0_deg, 0_deg, 0_m);
+		const auto coincident = start.inverseTo(start);
+		EXPECT_FALSE(coincident.usedSphericalFallback());
+		EXPECT_EQ(coincident.distance().raw(), 0);
+
+		// GeographicLib 2.5 GeodSolve -i -p 10, WGS84. Both legs are long,
+		// but only the second exhausts the Vincenty inverse iteration.
+		const auto resolved = start.inverseTo(G(0_deg, 179_deg, 0_m));
+		EXPECT_FALSE(resolved.usedSphericalFallback());
+		EXPECT_NEAR(resolved.distance().raw(), 19926188.8519959711, 1e-4);
+		const auto approximate = start.inverseTo(G(0_deg, 179.9_deg, 0_m));
+		EXPECT_TRUE(approximate.usedSphericalFallback());
+		EXPECT_NEAR(approximate.distance().raw(), 20026376.393709913, 1e-4);
+		EXPECT_GT(approximate.distance().raw() - 20003008.4215094112, 23000);
+		EXPECT_TRUE(start.inverseTo(G(0_deg, 180_deg, 0_m)).usedSphericalFallback());
+	}
+
+	TEST_F(GeodesicTest, directPreservesZeroDistanceAndEvaluatesAFullCircuit)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		const G start(42_deg, -180_deg, 57_m, 2024.5_yr);
+		const auto here = geodesicDirect(start, -45_deg, 0_m);
+		EXPECT_EQ(here.destination().point(), start.point());
+		EXPECT_EQ(here.destination().frameData(), start.frameData());
+		EXPECT_EQ(here.finalBearing().raw(), 315);
+
+		// The initial arc rounds to exactly 2 pi in double precision. A loop
+		// sentinel of 2 pi skipped the solve entirely. GeodSolve -p 10, WGS84.
+		const auto lap = geodesicDirect(G(1_deg, 0_deg, 0_m), 0_deg, 40007862.917247169_m);
+		EXPECT_NEAR(lap.destination().latitude().raw(), 0.999999999966337, 1e-9);
+		EXPECT_NEAR(lap.destination().longitude().raw(), 0, 1e-9);
+		EXPECT_NEAR(lap.finalBearing().raw(), 0, 1e-9);
+	}
+
+	TEST_F(GeodesicTest, directRejectsUnconvergedResult)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		// Deliberately extreme flattening to exercise exhaustion outside Earth datums.
+		using Flat = Ellipsoid<6378137.0_m, 2.0>;
+		const G start(0_deg, 0_deg, 0_m);
+		EXPECT_THROW((void) (geodesicDirect<G, WGS84_G1674, Flat>(start, 0_deg, 1000_m)), std::runtime_error);
 	}
 
 	TEST_F(GeodesicTest, nearAntipodalArrivalContinuesForward)

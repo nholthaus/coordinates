@@ -39,6 +39,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -497,7 +498,7 @@ inline namespace coordinates
 	 * @brief		Solves the inverse geodesic problem on an ellipsoid.
 	 * @details		Returns the surface distance and forward azimuths using Vincenty's inverse method.
 	 *				If the iterative solve fails to converge (near-antipodal cases), a spherical fallback
-	 *				is used (based on the ellipsoid semi-major axis).
+	 *				is used (based on the ellipsoid semi-major axis). Check usedSphericalFallback() on the result.
 	 *
 	 *				This function is intended for navigation and simulation use-cases; for guaranteed
 	 *				convergence and nanometer-level accuracy on all pairs, consider a Karney-style method.
@@ -629,7 +630,7 @@ inline namespace coordinates
 			// (x2, y2) points back to the start. Reverse it for the forward arrival bearing.
 			const double azi2 = std::atan2(-y2, -x2);
 
-			return GeodesicInverseResult(meters<>(s), wrap360(degrees<>(radians<>(azi1))), wrap360(degrees<>(radians<>(azi2))));
+			return GeodesicInverseResult(meters<>(s), wrap360(degrees<>(radians<>(azi1))), wrap360(degrees<>(radians<>(azi2))), true);
 		}
 
 		// Vincenty correction terms (dimensionless series)
@@ -667,6 +668,7 @@ inline namespace coordinates
 	 * @param[in]	initialBearing	Forward azimuth at start.
 	 * @param[in]	distance		Surface distance to travel along the geodesic.
 	 * @return		GeodesicDirectResult containing destination point and final bearing.
+	 * @throws		std::runtime_error if the direct iteration fails to converge.
 	 */
 	template<class GeodeticPoint,
 	         class Datum         = typename traits::frame_traits<typename traits::point_traits<GeodeticPoint>::reference_frame>::datum_type,
@@ -676,6 +678,9 @@ inline namespace coordinates
 	{
 		static_assert(traits::is_datum<Datum>, "`Datum` template parameter does not satisfy the datum concept.");
 		static_assert(traits::is_ellipsoid<EllipsoidType>, "`EllipsoidType` template parameter does not satisfy the ellipsoid concept.");
+
+		if (distance.value() == 0)
+			return GeodesicDirectResult<GeodeticPoint>(start, wrap360(initialBearing));
 
 		// Use long double internally to reduce accumulated error for long-haul routes.
 		// The public API remains double-precision via the units types.
@@ -708,14 +713,15 @@ inline namespace coordinates
 		               (static_cast<fp_t>(256.0) + u2 * (-static_cast<fp_t>(128.0) + u2 * (static_cast<fp_t>(74.0) - static_cast<fp_t>(47.0) * u2)));
 
 		fp_t sigma      = static_cast<fp_t>(distance.to<long double>()) / (b_m * A);
-		fp_t sigmaP     = static_cast<fp_t>(2.0) * std::numbers::pi_v<fp_t>;
+		fp_t residual   = 0;
 		fp_t cos2SigmaM = static_cast<fp_t>(0.0);
 		fp_t sinSigma   = static_cast<fp_t>(0.0);
 		fp_t cosSigma   = static_cast<fp_t>(0.0);
 		fp_t deltaSigma = static_cast<fp_t>(0.0);
 
-		// Tight convergence is required for sub-meter agreement in the unit tests.
-		for (int iter = 0; iter < 500 && std::abs(sigma - sigmaP) > static_cast<fp_t>(1e-18L); ++iter)
+		// Always evaluate the trigonometric terms at least once, even for a full circuit.
+		constexpr fp_t tolerance = static_cast<fp_t>(1e-18L);
+		for (int iter = 0; iter < 500; ++iter)
 		{
 			cos2SigmaM = std::cos(static_cast<fp_t>(2.0) * sigma1 + sigma);
 			sinSigma   = std::sin(sigma);
@@ -727,9 +733,18 @@ inline namespace coordinates
 			                                                                   (-static_cast<fp_t>(3.0) + static_cast<fp_t>(4.0) * sinSigma * sinSigma) *
 			                                                                   (-static_cast<fp_t>(3.0) + static_cast<fp_t>(4.0) * cos2SigmaM * cos2SigmaM)));
 
-			sigmaP = sigma;
-			sigma  = static_cast<fp_t>(distance.to<long double>()) / (b_m * A) + deltaSigma;
+			const fp_t previous = sigma;
+			sigma    = static_cast<fp_t>(distance.to<long double>()) / (b_m * A) + deltaSigma;
+			residual = std::abs(sigma - previous);
+			if (residual <= tolerance || !std::isfinite(sigma))
+				break;
 		}
+
+		// Some platforms store long double as double. Adjacent representable values
+		// can straddle the fixed point even after further iteration.
+		const fp_t roundoff = 2 * std::numeric_limits<fp_t>::epsilon() * std::abs(sigma);
+		if (!std::isfinite(sigma) || residual > std::max(tolerance, roundoff))
+			throw std::runtime_error("Direct geodesic did not converge");
 
 		const fp_t tmp = sinU1 * sinSigma - cosU1 * cosSigma * cosAlpha1;
 		const fp_t phi2 =

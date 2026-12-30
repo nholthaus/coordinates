@@ -73,11 +73,14 @@ inline namespace coordinates
 		 * @param[in]	distance			Surface distance between points.
 		 * @param[in]	initialBearing		Forward azimuth at point 1.
 		 * @param[in]	finalBearing		Forward azimuth at point 2.
+		 * @param[in]	usedSphericalFallback	True for a spherical approximation after an inverse iteration failed.
 		 */
-		explicit constexpr GeodesicInverseResult(const meters<> distance, const degrees<> initialBearing, const degrees<> finalBearing)
+		explicit constexpr GeodesicInverseResult(const meters<> distance, const degrees<> initialBearing, const degrees<> finalBearing,
+		                                         const bool usedSphericalFallback = false)
 		    : m_distance(distance)
 		    , m_initialBearing(initialBearing)
 		    , m_finalBearing(finalBearing)
+		    , m_usedSphericalFallback(usedSphericalFallback)
 		{
 		}
 
@@ -113,10 +116,17 @@ inline namespace coordinates
 			return angles::Azimuth(m_finalBearing);
 		}
 
+		/// @brief True when the ellipsoidal inverse did not converge and a sphere was used instead.
+		[[nodiscard]] constexpr bool usedSphericalFallback() const noexcept
+		{
+			return m_usedSphericalFallback;
+		}
+
 	private:
 		meters<> m_distance;
 		degrees<> m_initialBearing;
 		degrees<> m_finalBearing;
+		bool m_usedSphericalFallback = false;
 	};
 }
 
