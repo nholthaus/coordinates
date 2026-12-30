@@ -2,18 +2,23 @@
 #if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
 
 #include "dtedTileManager.h"
+#include "dtedRawFileContents.h"
 #include "tileException.h"
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -24,6 +29,129 @@ namespace
 	{
 		ASSERT_FALSE(result.has_value());
 		EXPECT_EQ(error, result.error());
+	}
+
+	// Two complete DTED0 cells. The height varies across each meridian but
+	// every meridian of a tile shares the same height at its pole.
+	class PolarTiles : public testing::Test
+	{
+	protected:
+		const fs::path root = fs::temp_directory_path() /
+		                      ("dted-polar-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+
+		void SetUp() override
+		{
+			ASSERT_TRUE(fs::create_directory(root));
+			for (const bool north : {true, false})
+			{
+				// Reuse the fixture's record layout. Supply a 30 by 180 arcsecond polar grid.
+				using Cell = DTEDRawFileContents<121, 21>;
+				Cell cell{};
+				std::ifstream header("resources/e141_s13.dt1", std::ios::binary);
+				ASSERT_TRUE(header.read(reinterpret_cast<char*>(&cell), offsetof(Cell, dataRecord)));
+				auto& origin = cell.userHeaderLabel;
+				auto& grid = cell.dataSetIndentificationRecord;
+				const auto set = []<std::size_t N>(char (&field)[N], const char (&text)[N + 1]) { std::memcpy(field, text, N); };
+				set(origin.latitudeOfOrigin, north ? "0890000N" : "0900000S");
+				set(origin.longitudeOfOrigin, north ? "1800000W" : "1790000E");
+				set(origin.latitudeDataInterval, "0300");
+				set(origin.longitudeDataInterval, "1800");
+				set(origin.numLatitudeLines, "0121");
+				set(origin.numLongitudeLines, "0021");
+				set(grid.nimaSeriesDesignator, "DTED0");
+				set(grid.latitideOfOrigin, north ? "890000.0N" : "900000.0S");
+				set(grid.longitudeOfOrigin, north ? "1800000.0W" : "1790000.0E");
+				set(grid.latitideOfSWCorner, north ? "890000N" : "900000S");
+				set(grid.latitideOfSECorner, north ? "890000N" : "900000S");
+				set(grid.latitideOfNWCorner, north ? "900000N" : "890000S");
+				set(grid.latitideOfNECorner, north ? "900000N" : "890000S");
+				set(grid.longitudeOfSWCorner, north ? "1800000W" : "1790000E");
+				set(grid.longitudeOfNWCorner, north ? "1800000W" : "1790000E");
+				set(grid.longitudeOfSECorner, north ? "1790000W" : "1800000E");
+				set(grid.longitudeOfNECorner, north ? "1790000W" : "1800000E");
+				set(grid.latitudeInterval, "0300");
+				set(grid.longitudeInterval, "1800");
+				set(grid.numLatitudeLines, "0121");
+				set(grid.numLongitudeLines, "0021");
+				for (unsigned col = 0; col < 21; ++col)
+				{
+					auto& record = cell.dataRecord[col];
+					record.sentinel = static_cast<char>(0xaa);
+					record.dataBlockCount[2] = record.longitudeCount[1] = static_cast<char>(col);
+					auto* posts = reinterpret_cast<unsigned char*>(record.elevation);
+					for (unsigned row = 0; row < 121; ++row)
+					{
+						const unsigned height = (north ? 100 : 500) + row + col * (north ? 120 - row : row) / 60;
+						posts[2 * row] = static_cast<unsigned char>(height >> 8);
+						posts[2 * row + 1] = static_cast<unsigned char>(height);
+					}
+					const auto* bytes = reinterpret_cast<const unsigned char*>(&record);
+					const auto checksum = std::accumulate(bytes, bytes + offsetof(Cell::DataRecord, checksum), 0u);
+					for (unsigned i = 0; i < 4; ++i)
+						record.checksum[i] = static_cast<char>(checksum >> (24 - 8 * i));
+				}
+				std::ofstream file(root / (north ? "w180_n89.dt0" : "e179_s90.dt0"), std::ios::binary);
+				ASSERT_TRUE(file.write(reinterpret_cast<const char*>(&cell), sizeof(cell)));
+			}
+		}
+
+		void TearDown() override
+		{
+			fs::remove(root / "w180_n89.dt0");
+			fs::remove(root / "e179_s90.dt0");
+			fs::remove(root);
+		}
+	};
+
+	TEST_F(PolarTiles, BothDatelineSpellingsReachTheMeasuredPosts)
+	{
+		const DTEDTileManager reader(root);
+		for (const auto longitude : {-180_deg, 180_deg})
+		{
+			EXPECT_EQ(220_m, reader.sample(90_deg, longitude).value());
+			EXPECT_EQ(500_m, reader.sample(-90_deg, longitude).value());
+			EXPECT_EQ(160_m, reader.sample(89.5_deg, longitude).value());
+			EXPECT_EQ(580_m, reader.sample(-89.5_deg, longitude).value());
+		}
+		EXPECT_EQ(170_m, reader.sample(89.5_deg, -179.5_deg).value());
+		EXPECT_EQ(570_m, reader.sample(-89.5_deg, 179.5_deg).value());
+	}
+
+	TEST_F(PolarTiles, CheckedReadsAgreeAcrossColdWarmAndEvictingCaches)
+	{
+		for (const int workers : {1, 4})
+		{
+			DTEDTileManager reader(root);
+			reader.setTileLimit(2);
+			const auto read = [&] {
+				std::barrier start(workers);
+				std::atomic<int> correct{};
+				const auto sample = [&] {
+					start.arrive_and_wait();
+					for (int i = 0; i < 4; ++i)
+					{
+						if (reader.sample(89.5_deg, -179.5_deg) == 170_m)
+							++correct;
+						if (reader.sample(-89.5_deg, 179.5_deg) == 570_m)
+							++correct;
+					}
+				};
+				{
+					std::vector<std::jthread> threads;
+					for (int i = 1; i < workers; ++i)
+						threads.emplace_back(sample);
+					sample();
+				}
+				EXPECT_EQ(workers * 8, correct.load());
+			};
+			EXPECT_EQ(0u, reader.numLoadedTiles());
+			read();
+			EXPECT_EQ(2u, reader.numLoadedTiles());
+			read();
+			reader.setTileLimit(1);
+			read();
+			EXPECT_EQ(1u, reader.numLoadedTiles());
+		}
 	}
 
 	TEST(DtedManagerCoverage, DistinguishesMeasuredZeroFromAnAbsentTile)

@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -429,6 +430,47 @@ inline namespace coordinates
 	}
 
 #if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+	TEST(LineOfSightDTED, MatchesSerialAndParallelViewshedsOnColdAndWarmTiles)
+	{
+		// The base tile owns its storage. Only the checked terrain source shares a cache between workers.
+		const DTEDTile tile("resources/e141_s13.dt1");
+		const PositionGeodetic<WGS84_G1674_MSL> observer(-12.98_deg, 141.98_deg, 200_m);
+		const auto path = std::filesystem::temp_directory_path() /
+		                  ("dted-viewshed-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".ppm");
+		std::vector<std::uint8_t> reference;
+		for (const auto workers : {1u, 4u})
+		{
+			LineOfSightOptions options;
+			options.useEarthCurvature = false;
+			options.threadCount = workers;
+			options.initialBracketStep = 1000_m;
+			const LineOfSight los(observer, Terrain{DTEDTiles{"resources"}}, options);
+			for (int pass = 0; pass < 2; ++pass)
+			{
+				SCOPED_TRACE(testing::Message() << "workers " << workers << ", pass " << pass);
+				los.saveViewshedOverlayPPM(&tile, 0.1_deg, path.string());
+				std::size_t width{}, height{};
+				std::vector<std::uint8_t> rgb;
+				test::readPpmP6(path, width, height, rgb);
+				std::filesystem::remove(path);
+				ASSERT_EQ(11u, width);
+				ASSERT_EQ(11u, height);
+				if (reference.empty())
+				{
+					bool tinted = false;
+					for (std::size_t i = 0; i < rgb.size(); i += 3)
+						tinted |= rgb[i] != rgb[i + 1];
+					ASSERT_TRUE(tinted);
+					reference = rgb;
+				}
+				else
+				{
+					EXPECT_EQ(reference, rgb);
+				}
+			}
+		}
+	}
+
 	TEST(LineOfSightDTED, Viewshed_w115_n37)
 	{
 		// Fixed tile selection
