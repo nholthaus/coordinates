@@ -28,19 +28,19 @@ const auto halfway = departure.fractionAlongTrack(arrival, 0.5);
 
 - Carry the frame through arithmetic. A position plus a displacement reads `start + step`. Ask for `step.east()` when a component is needed.
 - A station supplies its own axes in `station.propagate(drift, epoch)`. The type of `drift` distinguishes east and north rates from an Earth-fixed velocity.
-- A typed position takes the endpoint of `departure.destination(bearing, distance)`. Use `auto` when the arrival bearing matters too. Preserve errors and alternative outcomes on operations such as terrain visibility.
+- A typed position takes the endpoint of `departure.destination(bearing, distance)`. A bearing from `bearingTo` and a distance from `geodesicDistanceTo` work directly. Supplying a slant range here is a compile-time error. Use `auto` when the arrival bearing matters too. Preserve errors and alternative outcomes on operations such as terrain visibility.
 
 ## Measuring a relationship
 
 Use a name that identifies the physical quantity. The straight-line chord and surface arc above are both lengths, with different [quantity kinds](ROADMAP-strong-typed-kinds.md). An AER position's `range()` simply reads its stored value.
 
-Use `departure.inverseTo(arrival)` when several results come from the same solve. Check `route.usedSphericalFallback()` when an ellipsoidal answer is essential. Let the point supply the context even for more than two arguments. Use `fix.crossTrackDistance(departure, arrival)` or `departure.gravityVector(model)`.
+Use `departure.inverseTo(arrival)` when several results come from the same solve. Check `route.usedSphericalFallback()` when an ellipsoidal answer is essential. Let the point supply the context even for more than two arguments. Use `fix.crossTrackDistance(departure, arrival)` or `departure.gravityVector(model)`. For all three [track projection](navigation.md) results in one solve, write `const auto [along, across, foot] = fix.projectOntoTrack(departure, arrival);`.
 
 ## Reusing the frame graph
 
 Before adding a shortcut, trace the two types to their least common ancestor in the [frame graph](../src/frameOfReference.h). For example, `const AER look = offset;` takes an ENU offset through NED to azimuth, elevation and range when the origin is shared. The [axis shortcuts](../src/frameAxes.h) use those same edges. Changing the origin, even by height alone, requires a translation through Earth-fixed axes. A mount inherits the origin of its parent.
 
-[Equality](../src/point.h), [distance and squared distance](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. [Free vectors](../src/vector.h) use rotations where possible and cancel translation on a general affine path. A change of observer also needs relative motion.
+[Equality](../src/point.h), [scalar tolerances, distances and cross products](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. A dot product uses the left origin. Per-axis tolerances supply their own axes. [Free vectors](../src/vector.h) rotate only as far as a shared mount parent when its frame data agree. A general affine path cancels translation by subtracting the transformed zero. A change of observer also needs relative motion.
 
 ## Adding an operation
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "navigation.h"
+#include "ray.h"
 #include <gtest/gtest.h>
 
 namespace
@@ -26,6 +27,65 @@ namespace
 	concept MemberRoute = requires(const Point& p, const T& end) { p.rhumbDistanceTo(end); };
 	static_assert(MemberAlong<ranges::Geodesic> && !MemberAlong<ranges::Euclidean>);
 	static_assert(MemberRoute<Point> && !MemberRoute<PositionGeodetic<datums::NAD83>>);
+
+	template<class A, class D>
+	concept Destination = requires(const Point& p, A azimuth, D distance) { p.destination(azimuth, distance); };
+	template<class A, class E>
+	concept Look = requires(const Point& p, A azimuth, E elevation) { p.ray(azimuth, elevation); };
+	static_assert(Destination<angles::Azimuth, ranges::Geodesic> && !Destination<angles::Azimuth, ranges::Euclidean>);
+	static_assert(!Destination<angles::Elevation, meters<>> && !Destination<angles::Azimuth, double>);
+	static_assert(Look<angles::Azimuth, angles::Elevation> && !Look<angles::Elevation, angles::Azimuth>);
+	static_assert(!Look<angles::Latitude, degrees<>> && !Look<angles::Azimuth, double>);
+
+	TEST(Navigation, reuseGeodesicMeasurementsWithoutStrippingTheirKinds)
+	{
+		const Point start(42_deg, -71_deg, 23_m, 2024_yr), end(42_deg, -70_deg, 12_m, 2024_yr);
+		const auto bearing = start.bearingTo(end);
+		const auto length  = start.geodesicDistanceTo(end);
+		const Point next   = start.destination(bearing, length);
+		EXPECT_NEAR(next.latitude().raw(), 42.0, 1e-9);
+		EXPECT_NEAR(next.longitude().raw(), -70.0, 1e-9);
+		EXPECT_EQ(next.altitude(), start.altitude());
+		EXPECT_EQ(next.date(), start.date());
+
+		const Point plain = start.destination(0_rad, 100_ft);
+		const Point north = start.destination(angles::Azimuth(0_deg), 100_ft);
+		const Point feet  = start.destination(0_rad, ranges::Geodesic(30.48_m));
+		EXPECT_EQ(north, plain);
+		EXPECT_EQ(feet, plain);
+	}
+
+	TEST(Navigation, reuseLookAnglesOnGeodeticAndEarthFixedSites)
+	{
+		const Point site(0_deg, 0_deg, 10_m, 2024_yr);
+		const PositionECEF<datums::WGS84_G1674> earth = site;
+		const PositionAER<datums::WGS84_G1674> look(90_deg, 0_deg, 10_m, site);
+		const auto az = look.azimuth();
+		const auto el = look.elevation();
+		const auto beam = site.ray(az, el);
+		const auto tip = beam.pointAt(10_m);
+		EXPECT_NEAR(tip.y().raw(), 10.0, 1e-10);
+		EXPECT_EQ(tip.date(), site.date());
+		for (const auto& other : {earth.ray(az, el), site.ray(az, 0_rad), site.ray(90_deg, el)})
+			EXPECT_EQ(other.pointAt(10_m), tip);
+	}
+
+	TEST(Navigation, oneProjectionReturnsBothDistancesAndTheFoot)
+	{
+		const Point start(0_deg, 0_deg, 30_m, 2020_yr), end(0_deg, 2_deg, 50_m, 2020_yr);
+		const Point fix(1_deg, 1_deg, 70_m, 2020_yr);
+		const auto [along, across, foot] = fix.projectOntoTrack(start, end);
+		EXPECT_NEAR(along.raw(), 111319.49079327, 1e-5);
+		EXPECT_NEAR(across.raw(), -110574.38855780, 1e-5);
+		EXPECT_EQ(along, fix.alongTrackDistance(start, end));
+		EXPECT_EQ(across, fix.crossTrackDistance(start, end));
+		EXPECT_EQ(foot, start.pointAlongTrack(end, along));
+		EXPECT_NEAR(foot.latitude().raw(), 0.0, 1e-10);
+		EXPECT_NEAR(foot.longitude().raw(), 1.0, 1e-10);
+		EXPECT_EQ(foot.altitude(), start.altitude());
+		EXPECT_EQ(foot.date(), start.date());
+		EXPECT_THROW((void)fix.projectOntoTrack(start, start), std::domain_error);
+	}
 
 	TEST(Navigation, pointMembersKeepTheFreeFunctionContracts)
 	{

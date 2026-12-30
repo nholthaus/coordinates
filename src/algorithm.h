@@ -127,44 +127,9 @@ inline namespace coordinates
 		static_assert(coordinates::is_point<PointRhs>, "Template parameter `PointRhs` does not satisfy the `point` concept.");
 		static_assert(coordinates::is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
 
-		// if the origins match, perform a direct comparison
-		if (lhs.frameData() == rhs.frameData())
-		{
-			// convert both points to the nearest frame of reference which is Cartesian.
-			using LCA =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			auto x0 = std::get<0>(l);
-			auto y0 = std::get<1>(l);
-			auto z0 = std::get<2>(l);
-			auto x1 = std::get<0>(r);
-			auto y1 = std::get<1>(r);
-			auto z1 = std::get<2>(r);
-
-			using algorithmDetail::withinTolerance;
-			return withinTolerance(x0, x1, tolerance) && withinTolerance(y0, y1, tolerance) && withinTolerance(z0, z1, tolerance);
-		}
-		// otherwise, convert to ECEF
-		else
-		{
-			using BaseFrame = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
-
-			CartesianTuple l = convert<typename point_traits<PointLhs>::reference_frame, BaseFrame>(lhs.point(), lhs.frameData(), lhs.frameData());
-			CartesianTuple r = convert<typename point_traits<PointRhs>::reference_frame, BaseFrame>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			auto x0 = std::get<0>(l);
-			auto y0 = std::get<1>(l);
-			auto z0 = std::get<2>(l);
-			auto x1 = std::get<0>(r);
-			auto y1 = std::get<1>(r);
-			auto z1 = std::get<2>(r);
-
-			using algorithmDetail::withinTolerance;
-			return withinTolerance(x0, x1, tolerance) && withinTolerance(y0, y1, tolerance) && withinTolerance(z0, z1, tolerance);
-		}
+		const auto [l, r] = dispatchers::cartesianPair(lhs, rhs);
+		using algorithmDetail::withinTolerance;
+		return withinTolerance(l.x(), r.x(), tolerance) && withinTolerance(l.y(), r.y(), tolerance) && withinTolerance(l.z(), r.z(), tolerance);
 	}
 
 	/**
@@ -233,9 +198,8 @@ inline namespace coordinates
 	auto distanceSquared(const PointLhs& lhs, const PointRhs& rhs) -> decltype(pow<2>(distance_unit{}))
 	{
 		const auto [l, r] = dispatchers::cartesianPair(lhs, rhs);
-		const distance_unit x0 = l.x(), y0 = l.y(), z0 = l.z();
-		const distance_unit x1 = r.x(), y1 = r.y(), z1 = r.z();
-		return pow<2>(x1 - x0) + pow<2>(y1 - y0) + pow<2>(z1 - z0);
+		const Vector3<distance_unit> a(l.x(), l.y(), l.z()), b(r.x(), r.y(), r.z());
+		return (b - a).magnitudeSquared();
 	}
 
 	/**
@@ -248,138 +212,47 @@ inline namespace coordinates
 		return sqrt(distanceSquared<PointLhs, PointRhs, distance_unit>(lhs, rhs));
 	}
 
-	/**
-	 * @brief		Calculates the magnitude of a point/vector
-	 * @details
-	 * @param[in]	point	Point to calculate the magnitude of
-	 * @returns		magnitude in units of
-	 */
+	/// Length from the origin of the nearest Cartesian frame, in the point's length unit.
 	template<class Point>
 	auto magnitude(const Point& point) -> std::decay_t<decltype(std::get<2>(point.point()))>
 	{
 		static_assert(is_point<Point>, "Template parameter `Point` does not satisfy the `point` concept.");
 
-		// convert both points to the nearest frame of reference which is Cartesian.
-		using LCA = least_common_cartesian_ancestor<typename point_traits<Point>::reference_frame, typename point_traits<Point>::reference_frame>::type;
-
-		auto p = convert<typename point_traits<Point>::reference_frame, LCA>(point.point(), point.frameData());
-
-		auto x = std::get<0>(p);
-		auto y = std::get<1>(p);
-		auto z = std::get<2>(p);
-
-		// 3-D distance formula
-		return sqrt(pow<2>(x) + pow<2>(y) + pow<2>(z));
+		using Frame = typename point_traits<Point>::reference_frame;
+		using Axes  = typename least_common_cartesian_ancestor<Frame, Frame>::type;
+		return convert<Frame, Axes>(point.point(), point.frameData()).magnitude();
 	}
 
-	/**
-	 * @brief		Calculates the dot product between two points.
-	 * @details		https://en.wikipedia.org/wiki/Dot_product
-	 * @param[in]	lhs	left-hand side point.
-	 * @param[in]	rhs right-hand side point.
-	 * @returns		dot product of lhs and rhs (wrt to the origin of lhs).
-	 */
+	/// Dot product in the common Cartesian axes, with respect to the left origin.
 	template<is_point PointLhs, is_point PointRhs>
 	auto dotProduct(const PointLhs& lhs, const PointRhs& rhs) -> decltype(pow<2>(std::get<2>(lhs.point())))
 	{
-		static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
-
-		// if the origins match, perform a direct comparison
 		if (lhs.frameData() == rhs.frameData())
 		{
-			// convert both points to the nearest frame of reference which is Cartesian.
-			using LCA =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			auto x0 = std::get<0>(l);
-			auto y0 = std::get<1>(l);
-			auto z0 = std::get<2>(l);
-			auto x1 = std::get<0>(r);
-			auto y1 = std::get<1>(r);
-			auto z1 = std::get<2>(r);
-
-			// dot product formula
-			return x0 * x1 + y0 * y1 + z0 * z1;
+			const auto [l, r] = dispatchers::cartesianPair(lhs, rhs);
+			return l.dot(r);
 		}
-		// otherwise, convert to lhs frame (through an intermediary to ensure the origin is translated)
-		else
-		{
-			using LCA =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-			using Base = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
 
-			auto l             = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto rIntermediate = convert<typename point_traits<PointRhs>::reference_frame, Base>(rhs.point(), rhs.frameData(), rhs.frameData());
-			auto r             = convert<Base, LCA>(rIntermediate, FrameData(), lhs.frameData());
+		// A dot product of position vectors depends on the origin. Bring the right
+		// point back from the root to the left origin before multiplying.
+		using Left  = typename point_traits<PointLhs>::reference_frame;
+		using Right = typename point_traits<PointRhs>::reference_frame;
+		using Axes  = typename least_common_cartesian_ancestor<Left, Right>::type;
+		using Root  = typename lowest_base_frame<Left>::type;
 
-			auto x0 = std::get<0>(l);
-			auto y0 = std::get<1>(l);
-			auto z0 = std::get<2>(l);
-			auto x1 = std::get<0>(r);
-			auto y1 = std::get<1>(r);
-			auto z1 = std::get<2>(r);
-
-			// dot product formula
-			return x0 * x1 + y0 * y1 + z0 * z1;
-		}
+		const auto l = convert<Left, Axes>(lhs.point(), lhs.frameData(), lhs.frameData());
+		const auto r = convert<Right, Root>(rhs.point(), rhs.frameData(), rhs.frameData());
+		return l.dot(convert<Root, Axes>(r, FrameData{}, lhs.frameData()));
 	}
 
-	/**
-	 * @brief		Calculates the cross product of two points
-	 * @details		https://en.wikipedia.org/wiki/Cross_product
-	 * @param[in]	lhs	left-hand side point.
-	 * @param[in]	rhs right-hand side point.
-	 * @returns		doct product of lhs and rhs.
-	 */
+	/// Cross product in the nearest shared Cartesian axes, or root axes for different frame data.
 	template<is_point PointLhs, is_point PointRhs>
 	auto crossProduct(const PointLhs& lhs, const PointRhs& rhs)
 	        -> std::tuple<decltype(pow<2>(std::get<2>(lhs.point()))), decltype(pow<2>(std::get<2>(lhs.point()))), decltype(pow<2>(std::get<2>(lhs.point())))>
 	{
-		static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
-
-		// convert both points to the nearest frame of reference which is Cartesian.
-		using cross_product_type =
-		        std::tuple<decltype(pow<2>(std::get<0>(lhs.point()))), decltype(pow<2>(std::get<1>(lhs.point()))), decltype(pow<2>(std::get<2>(lhs.point())))>;
-		// if the origins match, perform a direct comparison
-		if (lhs.frameData() == rhs.frameData())
-		{
-			using LCA =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			auto x0 = std::get<0>(l);
-			auto y0 = std::get<1>(l);
-			auto z0 = std::get<2>(l);
-			auto x1 = std::get<0>(r);
-			auto y1 = std::get<1>(r);
-			auto z1 = std::get<2>(r);
-
-			// dot product formula
-			return cross_product_type(y0 * z1 - z0 * y1, z0 * x1 - x0 * z1, x0 * y1 - y0 * x1);
-		}
-		// otherwise, convert to ECEF
-		else
-		{
-			using LCA = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			auto x0 = std::get<0>(l);
-			auto y0 = std::get<1>(l);
-			auto z0 = std::get<2>(l);
-			auto x1 = std::get<0>(r);
-			auto y1 = std::get<1>(r);
-			auto z1 = std::get<2>(r);
-
-			// dot product formula
-			return cross_product_type(y0 * z1 - z0 * y1, z0 * x1 - x0 * z1, x0 * y1 - y0 * x1);
-		}
+		const auto [l, r] = dispatchers::cartesianPair(lhs, rhs);
+		const auto product = l.cross(r);
+		return {product.x(), product.y(), product.z()};
 	}
 
 	//------------------------

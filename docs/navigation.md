@@ -11,10 +11,10 @@ const Point start(42_deg, -71_deg, 0_m);
 const Point end(42_deg, -70_deg, 0_m);
 const Point fix(41.9_deg, -70.5_deg, 0_m);
 
-const auto station = fix.alongTrackDistance(start, end);
-const auto offset  = fix.crossTrackDistance(start, end);
-const auto foot    = start.pointAlongTrack(end, station);
+const auto [station, offset, foot] = fix.projectOntoTrack(start, end);
 ```
+
+One projection gives both distances and the nearest point. For a single distance, use `fix.alongTrackDistance(start, end)` or `fix.crossTrackDistance(start, end)`.
 
 The nearest point is 41.425 km along the geodesic. The fix is 11.228 km to its right, so its offset is positive. Stations before the start are negative and stations beyond the end exceed the leg length. For the midpoint, use `start.fractionAlongTrack(end, 0.5)`. Fractions run from 0 to 1, inclusive.
 

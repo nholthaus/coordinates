@@ -459,6 +459,10 @@ inline namespace coordinates
 		template<traits::is_point P>
 		[[nodiscard]] auto dotProduct(const P& p) const { return coordinates::dotProduct(*this, p); }
 
+		/// Cross product in shared Cartesian axes, or root axes for different frame data.
+		template<traits::is_point P>
+		[[nodiscard]] auto crossProduct(const P& p) const { return coordinates::crossProduct(*this, p); }
+
 		//////////////////////////////////////////////////////////////////////////
 		//		ARITHMETIC (Cartesian frames)
 		//////////////////////////////////////////////////////////////////////////

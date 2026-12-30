@@ -44,6 +44,7 @@
 //	INCLUDES
 //------------------------
 
+#include <concepts>
 #include <tuple>
 
 #include <units.h>
@@ -68,6 +69,11 @@ inline namespace coordinates
 	{
 		namespace detail
 		{
+			// Keep the quantity kind when one measurement feeds another. Plain units can still change scale.
+			template<class T, class Kind>
+			concept kind_or_unit = std::same_as<T, Kind> ||
+			                       (units::UnitType<T> && std::convertible_to<T, typename Kind::unit_type>);
+
 			// Optional algorithms are defined after the point and vector types. Resolve each call
 			// by argument-dependent lookup at use, with the same constraints as the free function.
 #define COORDINATES_BIND_ALGORITHM(name) \
@@ -82,6 +88,7 @@ inline namespace coordinates
 			COORDINATES_BIND_ALGORITHM(rhumbDestination);
 			COORDINATES_BIND_ALGORITHM(pointAlongTrack);
 			COORDINATES_BIND_ALGORITHM(fractionAlongTrack);
+			COORDINATES_BIND_ALGORITHM(projectOntoTrack);
 			COORDINATES_BIND_ALGORITHM(crossTrackDistance);
 			COORDINATES_BIND_ALGORITHM(alongTrackDistance);
 			COORDINATES_BIND_ALGORITHM(intersection);
@@ -148,6 +155,12 @@ inline namespace coordinates
 			[[nodiscard]] constexpr auto ray(degrees<> azimuth, degrees<> elevation) const
 			    requires requires(const Derived& site) { detail::call_ray(site, azimuth, elevation); }
 			{ return detail::call_ray(base::self(), azimuth, elevation); }
+
+			template<detail::kind_or_unit<angles::Azimuth> A, detail::kind_or_unit<angles::Elevation> E>
+			    requires (units::KindType<A> || units::KindType<E>) &&
+			             requires(const Derived& site) { detail::call_ray(site, degrees<>{}, degrees<>{}); }
+			[[nodiscard]] constexpr auto ray(A azimuth, E elevation) const
+			{ return ray(angles::Azimuth(azimuth).to<degrees<>>(), angles::Elevation(elevation).to<degrees<>>()); }
 
 			[[nodiscard]] constexpr auto predictMotion(const auto& from, const auto& to, const auto& model) const
 			    requires requires(const Derived& site) { detail::call_predictMotion(site, from, to, model); }
@@ -232,7 +245,7 @@ inline namespace coordinates
 
 			/// Uniform-named companion to `distanceTo`: the geodesic surface distance.
 			[[nodiscard]] ranges::Geodesic geodesicDistanceTo(const Derived& other) const
-			{ return ranges::Geodesic(geodesicDistance(base::self(), other)); }
+			{ return distanceTo(other); }
 
 			/// Initial bearing (forward azimuth) to another geodetic point, normalized to [0, 360).
 			[[nodiscard]] angles::Azimuth initialBearingTo(const Derived& other) const
@@ -244,11 +257,16 @@ inline namespace coordinates
 
 			/// The common bearing to another geodetic point (its initial bearing).
 			[[nodiscard]] angles::Azimuth bearingTo(const Derived& other) const
-			{ return angles::Azimuth(initialBearing(base::self(), other)); }
+			{ return initialBearingTo(other); }
 
 			/// Destination point reached from this point along an initial bearing over a surface distance.
 			[[nodiscard]] GeodesicDirectResult<Derived> destination(degrees<> azimuth, meters<> distance) const
 			{ return geodesicDirect(base::self(), azimuth, distance); }
+
+			template<detail::kind_or_unit<angles::Azimuth> A, detail::kind_or_unit<ranges::Geodesic> D>
+			    requires (units::KindType<A> || units::KindType<D>)
+			[[nodiscard]] GeodesicDirectResult<Derived> destination(A azimuth, D distance) const
+			{ return destination(angles::Azimuth(azimuth).to<degrees<>>(), ranges::Geodesic(distance).to<meters<>>()); }
 
 			/// Constant-course and geodesic routes. Navigation owns the solvers.
 			[[nodiscard]] auto rhumbDistanceTo(const auto& end) const
@@ -270,6 +288,10 @@ inline namespace coordinates
 			[[nodiscard]] constexpr auto fractionAlongTrack(const auto& end, units::dimensionless<> fraction) const
 			    requires requires(const Derived& site) { detail::call_fractionAlongTrack(site, end, fraction); }
 			{ return detail::call_fractionAlongTrack(base::self(), end, fraction); }
+
+			[[nodiscard]] auto projectOntoTrack(const auto& start, const auto& end) const
+			    requires requires(const Derived& site) { detail::call_projectOntoTrack(site, start, end); }
+			{ return detail::call_projectOntoTrack(base::self(), start, end); }
 
 			[[nodiscard]] constexpr auto crossTrackDistance(const auto& start, const auto& end) const
 			    requires requires(const Derived& site) { detail::call_crossTrackDistance(site, start, end); }
@@ -311,7 +333,7 @@ inline namespace coordinates
 			/// Slant range to a target: a straight-line distance through 3-space, so a `ranges::Euclidean`.
 			template<traits::is_point Point>
 			[[nodiscard]] ranges::Euclidean slantRangeTo(const Point& other) const
-			{ return ranges::Euclidean(distance(base::self(), other)); }
+			{ return euclideanDistanceTo(other); }
 		};
 
 		//------------------------------------------------------------------------------------------------------

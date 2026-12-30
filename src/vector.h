@@ -32,8 +32,8 @@
 // `Vector3<Unit>` (the algebra + optional Eigen interop) with a frame tag and the frame data (the
 // origin a local/tangent frame is anchored to, and the observation date). It satisfies the `is_vector`
 // concept and converts between frames by ROTATION ONLY: a free vector has no position, so a frame change
-// rotates its components but never translates them. Local and Earth-fixed axes on the same horizontal datum
-// use the rotation directly, without propagating a vector between dates. Other frame paths use
+// rotates its components but never translates them. Fixed mounts and local and Earth-fixed axes on the
+// same horizontal datum use rotations directly, without propagating a vector between dates. Other paths use
 // the difference of two transformed points.
 //
 //--------------------------------------------------------------------------------------------------
@@ -60,6 +60,12 @@
 
 inline namespace coordinates
 {
+	inline namespace coordinateFrames
+	{
+		template<class Parent, class Transform>
+		struct BodyFrame;
+	}
+
 	inline namespace traits
 	{
 		namespace detail
@@ -96,6 +102,16 @@ inline namespace coordinates
 			concept common_earth_axes = earth_axes<From> && earth_axes<To> &&
 			    std::same_as<ecef_horizontal_datum_t<axes_datum_t<From>>, ecef_horizontal_datum_t<axes_datum_t<To>>>;
 
+			// Only strip fixed mounts. A custom child can supply its own conversion policy.
+			template<class Frame>
+			struct unmounted { using type = Frame; };
+
+			template<class Parent, class Transform>
+			struct unmounted<BodyFrame<Parent, Transform>> : unmounted<Parent> {};
+
+			template<class Frame>
+			concept mounted = !std::same_as<Frame, typename unmounted<Frame>::type>;
+
 			// Height changes the position of a tangent plane, never the orientation of its axes.
 			[[nodiscard]] constexpr bool sameAxes(const FrameData& a, const FrameData& b)
 			{
@@ -109,8 +125,13 @@ inline namespace coordinates
 	{
 		// Distinguish free vectors from points before introducing a large Earth-radius translation.
 		template<class From, class To>
-		[[nodiscard]] CartesianTuple rotateVector(const CartesianTuple& v, const FrameData& from, const FrameData& to)
+		[[nodiscard]] constexpr CartesianTuple rotateVector(const CartesianTuple& v, const FrameData& from, const FrameData& to)
 		{
+			// Stop at a shared parent. The same mount at a different anchor still needs a basis change.
+			if constexpr (std::same_as<From, To>)
+				if (from == to)
+					return v;
+
 			if constexpr (traits::detail::common_earth_axes<From, To>)
 			{
 				if constexpr (traits::is_local_frame<From> && traits::is_local_frame<To>)
@@ -131,6 +152,17 @@ inline namespace coordinates
 					return To::rotateFromECEF(v, to);
 				else
 					return v;
+			}
+			else if constexpr (traits::detail::mounted<From> &&
+			                   (!traits::detail::mounted<To> || traits::detail::depth<From>::value >= traits::detail::depth<To>::value))
+			{
+				using Parent = typename frame_traits<From>::base_frame_type;
+				return rotateVector<Parent, To>(From::rotateToBaseFrame(v), from, to);
+			}
+			else if constexpr (traits::detail::mounted<To>)
+			{
+				using Parent = typename frame_traits<To>::base_frame_type;
+				return To::rotateFromBaseFrame(rotateVector<From, Parent>(v, from, to));
 			}
 			else
 			{
@@ -226,7 +258,9 @@ inline namespace coordinates
 		    : Vector()
 		{
 			using SourceFrame = typename traits::vector_traits<V>::reference_frame;
-			if constexpr (std::same_as<SourceFrame, Frame> || traits::detail::common_earth_axes<SourceFrame, Frame> ||
+			using SourceAxes = typename traits::detail::unmounted<SourceFrame>::type;
+			using TargetAxes = typename traits::detail::unmounted<Frame>::type;
+			if constexpr (std::same_as<SourceFrame, Frame> || traits::detail::common_earth_axes<SourceAxes, TargetAxes> ||
 			              (traits::detail::usesLocalOrigin<SourceFrame>() && traits::detail::usesLocalOrigin<Frame>() &&
 			               std::same_as<traits::detail::axes_datum_t<SourceFrame>, datum_type>))
 				m_frameData = other.frameData();

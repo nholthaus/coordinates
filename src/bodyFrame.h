@@ -127,6 +127,17 @@ inline namespace coordinates
 			using tuple_type      = CartesianTuple;
 			using base_tuple_type = typename frame_traits<Parent>::tuple_type;
 
+			/// A free vector changes axes without the mount's translation.
+			static constexpr CartesianTuple rotateToBaseFrame(const CartesianTuple& v) noexcept
+			{
+				return Transform::rotation().rotate(v);
+			}
+
+			static constexpr CartesianTuple rotateFromBaseFrame(const CartesianTuple& v) noexcept
+			{
+				return Transform::rotation().conjugate().rotate(v);
+			}
+
 			/**
 			 * @brief		Convert a body-local point into the parent frame.
 			 * @details		Rotates the point from body axes into parent axes, then translates by the body
@@ -138,7 +149,7 @@ inline namespace coordinates
 			template<class... Args>
 			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...) noexcept
 			{
-				return Transform::rotation().rotate(point) + Transform::offset();
+				return rotateToBaseFrame(point) + Transform::offset();
 			}
 
 			/**

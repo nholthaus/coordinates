@@ -386,6 +386,42 @@ inline namespace coordinates
 		EXPECT_THROW((void) (atA + atB), std::logic_error);
 	}
 
+	TEST_F(VectorFirstClassTest, smallVelocityOnARotatedMount)
+	{
+		using Mount = BodyFrame<ENUFrame<Wgs>, BodyTransform<23_m, -7_m, 3_m, 90_deg, 0_deg, 0_deg>>;
+		using Speed = units::velocity::meters_per_second<>;
+		constexpr auto drift = 1.0e-10_mps;    // About 3 mm/year, below one double spacing at Earth radius.
+
+		// At 90 degrees east, mount -Y is local east, ECEF -X and straight down at longitude zero.
+		Vector<Mount, Speed> sensor(0_mps, -drift, 0_mps);
+		sensor.setFrameData(FrameData(SphericalTuple(0_deg, 90_deg, 10_m), 2024_yr));
+		const Vector<VecECEF::reference_frame, Speed> earth = sensor;
+		EXPECT_EQ(earth.frameData(), sensor.frameData());
+		EXPECT_UNITS_NEAR(-drift, earth.x(), 1.0e-24_mps);
+		EXPECT_UNITS_NEAR(0_mps, earth.y(), 1.0e-24_mps);
+		EXPECT_UNITS_NEAR(0_mps, earth.z(), 1.0e-24_mps);
+		const Vector<Mount, Speed> back = earth;
+		EXPECT_EQ(back.frameData(), sensor.frameData());
+		EXPECT_UNITS_NEAR(-drift, back.y(), 1.0e-24_mps);
+
+		Vector<Mount, decltype(1_ft / 1_s)> remote;
+		const FrameData axes(SphericalTuple(0_deg, 0_deg, 50_m), 2025_yr);
+		remote.setFrameData(axes);
+		remote = sensor;
+		EXPECT_EQ(axes, remote.frameData());
+		EXPECT_UNITS_NEAR(-drift, remote.z(), 1.0e-24_mps);
+	}
+
+	TEST_F(VectorFirstClassTest, siblingMountsStopAtTheirSharedParent)
+	{
+		using Parent = BodyFrame<ENUFrame<Wgs>, Attitude<37_deg, 12_deg, 43_deg>>;
+		using Left   = BodyFrame<Parent, Offset<-4_m, 2_m, 0_m>>;
+		using Right  = BodyFrame<Parent, Offset<4_m, 2_m, 0_m>>;
+		constexpr Vector<Left>  left(1.0e-12_m, 2.0e-12_m, 3.0e-12_m);
+		constexpr Vector<Right> right = left;
+		static_assert(left.x() == right.x() && left.y() == right.y() && left.z() == right.z());
+	}
+
 	// A user-defined child with a local ancestor exercises the generic conversion graph.
 	struct LocalVectorFrame : BodyFrame<ENUFrame<datums::WGS84_G1674>, Offset<0.0_m, 0.0_m, 0.0_m>> {};
 	inline namespace traits

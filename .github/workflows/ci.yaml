@@ -405,6 +405,12 @@ jobs:
               const auto halfway = start.fractionAlongTrack(end, 0.5);
               if (std::abs(halfway.longitude().value() + 70.5) > 1e-8)
                   return 1;
+              const LLA fix(41.9_deg, -70.5_deg, 0_m);
+              const auto [along, across, foot] = fix.projectOntoTrack(start, end);
+              const auto bearing = start.bearingTo(end);
+              const LLA check = start.destination(bearing, along);
+              if (across.raw() <= 0 || check.distance(foot).raw() > 1e-5)
+                  return 1;
 
               // At latitude and longitude zero, east is +Y and north is +Z.
               const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);

@@ -12,11 +12,15 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- `fix.projectOntoTrack(start, end)` returns the along-track distance, signed
+  cross-track distance and nearest point together. The position members
+  `destination` and `ray` accept the corresponding tagged quantities directly.
 - Positions provide route, local gravity, station motion and sightline
   operations. Angular rates provide rotational velocity and acceleration
   terms. Member and free forms share the implementations.
 - A vector attached to a local frame through a fixed mount now respects
   the inherited origin during conversion and rejects mismatched arithmetic.
+  Fixed mounts rotate free vectors directly, preserving small velocities.
   Direct AER conversion keeps angular precision close to the vertical.
 
 - Assign a direct geodesic result to its position type for the endpoint.

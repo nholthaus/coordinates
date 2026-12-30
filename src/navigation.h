@@ -174,37 +174,6 @@ inline namespace coordinates
 			return advance(start, line.initialBearing(), distance).destination();
 		}
 
-		struct Offset
-		{
-			ranges::Geodesic along, across;
-		};
-
-		// Correct the along-track estimate with the component of the remaining
-		// geodesic along the local tangent. At a foot that component vanishes.
-		template<Geodetic P>
-		Offset offset(const P& point, const P& start, const P& end)
-		{
-			const auto   course    = leg(start, end).initialBearing();
-			const auto   radial    = inverse(start, point);
-			const double direction = radial.initialBearing().template to<radians<>>().value() - course.template to<radians<>>().value();
-			const double limit     = std::numbers::pi * Ellipsoid<P>::b().template to<double>() / 3;
-			double       along     = radial.distance().raw() * std::cos(direction);
-			for (int i = 0; i < 48; ++i)
-			{
-				const auto   foot       = advance(start, course, along);
-				const auto   separation = inverse(foot.destination(), point);
-				const double distance   = separation.distance().raw();
-				if (!(distance < limit))
-					throw std::domain_error("Outside the local track projection");
-				const double angle = separation.initialBearing().template to<radians<>>().value() - foot.finalBearing().template to<radians<>>().value();
-				const double step  = distance * std::cos(angle);
-				if (std::abs(step) < 1e-6)
-					return {meters<>(along), meters<>(distance * std::sin(angle))};
-				along += step;
-			}
-			throw std::runtime_error("Track projection did not converge");
-		}
-
 		// At each pair of trial points use the connecting geodesic as the common
 		// axis. Its departure and arrival azimuths account for the change of north.
 		// Intersect the tangent lines in this basis, then move on the ellipsoid.
@@ -310,18 +279,52 @@ inline namespace coordinates
 		return navigationDetail::waypoint(start, end, line, line.distance().raw() * fraction.value());
 	}
 
+	/// Signed distances along a directed geodesic and to its right, and the nearest point on it.
+	template<navigationDetail::Geodetic P>
+	struct TrackProjection
+	{
+		ranges::Geodesic along, across;
+		P                foot;
+	};
+
+	// Correct the along-track estimate with the component of the remaining
+	// geodesic along the local tangent. At a foot that component vanishes.
+	template<navigationDetail::Geodetic P>
+	[[nodiscard]] TrackProjection<P> projectOntoTrack(const P& point, const P& start, const P& end)
+	{
+		const auto   course    = navigationDetail::leg(start, end).initialBearing();
+		const auto   radial    = navigationDetail::inverse(start, point);
+		const double direction = radial.initialBearing().template to<radians<>>().value() - course.template to<radians<>>().value();
+		const double limit     = std::numbers::pi * navigationDetail::Ellipsoid<P>::b().template to<double>() / 3;
+		double       along     = radial.distance().raw() * std::cos(direction);
+		for (int i = 0; i < 48; ++i)
+		{
+			const auto   foot       = navigationDetail::advance(start, course, along);
+			const auto   separation = navigationDetail::inverse(foot.destination(), point);
+			const double distance   = separation.distance().raw();
+			if (!(distance < limit))
+				throw std::domain_error("Outside the local track projection");
+			const double angle = separation.initialBearing().template to<radians<>>().value() - foot.finalBearing().template to<radians<>>().value();
+			const double step  = distance * std::cos(angle);
+			if (std::abs(step) < 1e-6)
+				return {meters<>(along), meters<>(distance * std::sin(angle)), foot.destination()};
+			along += step;
+		}
+		throw std::runtime_error("Track projection did not converge");
+	}
+
 	/// @brief Signed offset from a directed geodesic, positive on the right.
 	template<navigationDetail::Geodetic P>
 	[[nodiscard]] ranges::Geodesic crossTrackDistance(const P& point, const P& start, const P& end)
 	{
-		return navigationDetail::offset(point, start, end).across;
+		return projectOntoTrack(point, start, end).across;
 	}
 
 	/// @brief Signed distance from the start to the perpendicular foot on the extended geodesic.
 	template<navigationDetail::Geodetic P>
 	[[nodiscard]] ranges::Geodesic alongTrackDistance(const P& point, const P& start, const P& end)
 	{
-		return navigationDetail::offset(point, start, end).along;
+		return projectOntoTrack(point, start, end).along;
 	}
 
 	/// @brief Unique local crossing of two forward geodesics, if resolved.

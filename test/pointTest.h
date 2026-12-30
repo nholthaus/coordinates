@@ -296,6 +296,30 @@ namespace
 		EXPECT_UNITS_NEAR(1.524_m, coordinates::distance(b, a), 1e-12_m);
 	}
 
+	TEST_F(PointTest, productsUseTheSharedCartesianAxes)
+	{
+		using East = PositionENU<datums::ITRS2008, feet>;
+		using North = PositionNED<datums::ITRS2008>;
+		const PositionGeodetic<datums::ITRS2008> origin(0_deg, 0_deg, 0_m);
+		const East east(1_ft, 0_ft, 0_ft, origin);
+		const North north(2_m, 0_m, 0_m, origin);
+		const auto product = east.crossProduct(north);
+		static_assert(std::same_as<decltype(product), decltype(coordinates::crossProduct(east, north)) const>);
+		const auto [x, y, z] = product;
+		EXPECT_EQ(0_m2, x);
+		EXPECT_EQ(0_m2, y);
+		EXPECT_UNITS_NEAR(0.6096_m2, z, 1e-14_m2);
+		EXPECT_EQ(0_m2, east.dotProduct(north));
+		EXPECT_EQ(product, coordinates::crossProduct(east, north));
+
+		// A geodetic point projects to Cartesian lengths before forming the product.
+		const PositionECEF<datums::ITRS2008> axis(0_m, 1_m, 0_m);
+		const auto [xx, yy, zz] = origin.crossProduct(axis);
+		EXPECT_EQ(0_m2, xx);
+		EXPECT_EQ(0_m2, yy);
+		EXPECT_EQ(6378137_m2, zz);
+	}
+
 	TEST_F(PointTest, equalOffsetsAtDifferentOriginsAreDifferentPoints)
 	{
 		using Local = PositionENU<datums::ITRS2008>;
@@ -308,6 +332,13 @@ namespace
 		EXPECT_EQ(high.distanceSquared(low), 25_m2);
 		EXPECT_EQ(high.distanceSquared(low), coordinates::distanceSquared(high, low));
 		EXPECT_TRUE(lifted == high);
+		EXPECT_FALSE(low.isSame(high, 4_m));
+		EXPECT_TRUE(low.isSame(high, 5_m));
+		const Local east(1_m, 0_m, 0_m, 0_deg, 0_deg, 5_m);
+		const auto [x, y, z] = low.crossProduct(east);
+		EXPECT_EQ(0_m2, x);
+		EXPECT_EQ(0_m2, y);
+		EXPECT_EQ(6378137_m2, z);
 		EXPECT_FALSE(lifted != high);
 		EXPECT_EQ(coordinates::distance(lifted, high), 0_m);
 	}
