@@ -50,6 +50,8 @@
 #include "positionAER.h"
 #include "positionENU.h"
 #include "positionGeodetic.h"
+#include "vector.h"
+#include "vectorECEF.h"
 
 inline namespace coordinates
 {
@@ -181,8 +183,8 @@ inline namespace coordinates
 		[[nodiscard]] constexpr distance_unit_type up() const
 		{ return m_up; }
 
-		[[nodiscard]] constexpr frame_data_type frameData() const
-		{ return m_frameData; }
+		[[nodiscard]] constexpr frame_data_type frameData() const { return m_frameData; }
+		constexpr void setFrameData(const frame_data_type& data) { m_frameData = data; }
 
 		/**
 		 * @brief		Vector as a tuple.
@@ -256,38 +258,16 @@ inline namespace coordinates
 		//		HELPERS
 		//////////////////////////////////////////////////////////////////////////
 
-		/**
-		 * @brief		Constructs a unit direction VectorENU from azimuth/elevation.
-		 * @details		We intentionally deduce the origin's angle-unit *template* from the origin type, and
-		 *				accept any az/el angle *types* that are convertible to it.
-		 *
-		 *				This avoids a common deduction failure when callers use concrete angle aliases (e.g.
-		 *				`degrees` as `degrees<double>`), while keeping the refactored template-based origin
-		 *				type intact.
-		 * @tparam		AzElUnit			Angle unit type of azimuth/elevation (e.g. degrees<double>, radians<double>). Must
-		 *									be convertible to the origin's angle unit type.
-		 * @tparam		OriginAngleUnits	Angle unit template used by the origin's latitude/longitude.
-		 * @tparam		OriginHeightUnits	Height unit template used by the origin.
-		 * @param[in]	azimuth				Azimuth.
-		 * @param[in]	elevation			Elevation.
-		 * @param[in]	origin				Geodetic origin anchoring the ENU frame.
-		 * @returns		VectorENU representing the direction (scaled by 1 meter).
-		 */
-		template<typename AzElUnit, template<class> class OriginAngleUnits, template<class> class OriginHeightUnits>
-		    requires(units::traits::is_angle_unit_v<AzElUnit>)
-		static constexpr VectorENU fromAER(AzElUnit azimuth, AzElUnit elevation, const PositionGeodetic<Datum, OriginAngleUnits, OriginHeightUnits>& origin)
+		/// Legacy spelling of the one-metre ENU direction. Keep the original template argument order.
+		template<typename AzElUnit, template<class> class OriginAngleUnits, template<class> class OriginHeightUnits, typename Elevation = AzElUnit>
+		    requires(traits::detail::look_angle<AzElUnit, angles::Azimuth> && traits::detail::look_angle<Elevation, angles::Elevation>)
+		static constexpr VectorENU fromAER(AzElUnit azimuth, Elevation elevation, const PositionGeodetic<Datum, OriginAngleUnits, OriginHeightUnits>& origin)
 		{
-			// Range is arbitrary; use 1 meter to yield a unit-length direction vector in ENU.
-			const meters<T> range{1};
-
-			// Force az/el into the same angular unit family used by the origin.
-			const OriginAngleUnits<T> az(azimuth);
-			const OriginAngleUnits<T> el(elevation);
-
-			const PositionAER<Datum, OriginAngleUnits, meters> aer(az, el, range, origin, origin.date());
-			const PositionENU<Datum, DistanceUnits>            enu(aer);
-
-			return VectorENU(enu.east(), enu.north(), enu.up(), origin_type(origin.point(), origin.date()), origin.date());
+			const auto direction = Vector<ENUFrame<Datum>>::fromAER(azimuth, elevation, origin);
+			VectorENU result;
+			result.setVector(direction.components());
+			result.setFrameData(direction.frameData());
+			return result;
 		}
 
 	private:
@@ -352,10 +332,11 @@ template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
 constexpr VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator*(const VectorENU<Datum, VecUnits, T>& v, const S s)
 {
 	using R = std::common_type_t<T, S>;
-	VectorENU<Datum, VecUnits, R> out(v);
-	out.setEast(out.east() * s);
-	out.setNorth(out.north() * s);
-	out.setUp(out.up() * s);
+	VectorENU<Datum, VecUnits, R> out;
+	out.setEast(VecUnits<R>(v.east()) * static_cast<R>(s));
+	out.setNorth(VecUnits<R>(v.north()) * static_cast<R>(s));
+	out.setUp(VecUnits<R>(v.up()) * static_cast<R>(s));
+	out.setFrameData(v.frameData());
 	return out;
 }
 
@@ -369,11 +350,10 @@ template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
 constexpr VectorENU<Datum, VecUnits, std::common_type_t<T, S>> operator/(const VectorENU<Datum, VecUnits, T>& v, const S s)
 {
 	using R = std::common_type_t<T, S>;
-	VectorENU<Datum, VecUnits, R> out(VecUnits<R>(v.east()) / static_cast<R>(s),
-	                                  VecUnits<R>(v.north()) / static_cast<R>(s),
-	                                  VecUnits<R>(v.up()) / static_cast<R>(s),
-	                                  v.frameData().origin,
-	                                  v.date());
+	VectorENU<Datum, VecUnits, R> out;
+	out.setEast(VecUnits<R>(v.east()) / static_cast<R>(s));
+	out.setNorth(VecUnits<R>(v.north()) / static_cast<R>(s));
+	out.setUp(VecUnits<R>(v.up()) / static_cast<R>(s));
 	out.setFrameData(v.frameData());
 	return out;
 }

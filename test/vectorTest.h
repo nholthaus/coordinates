@@ -113,6 +113,50 @@ TEST_F(VectorTest, ENUVectorScalarMultiply)
 	EXPECT_NEAR(s.up().value(), 8.0, eps);
 }
 
+TEST_F(VectorTest, scalarArithmeticPreservesFrameData)
+{
+	using namespace units::literals;
+	const LLA    site(42_deg, -71_deg, 75_m);
+	const VecENU enu(8_m, -6_m, 4_m, site, 2023.75_yr);
+	const VecNED ned(8_m, -6_m, 4_m, site, 2023.75_yr);
+
+	const auto check = [](auto v)
+	{
+		const auto metadata = v.frameData();
+		const auto original = v.vector();
+		const auto scaled   = v * 2;
+		EXPECT_EQ((2 * v).vector(), scaled.vector());
+		EXPECT_EQ(scaled.frameData(), metadata);
+		EXPECT_EQ(scaled.vector(), original * 2);
+		const auto half = v / 2;
+		EXPECT_EQ(half.frameData(), metadata);
+		EXPECT_EQ(half.vector(), original / 2);
+		v *= -3;
+		EXPECT_EQ(v.vector(), original * -3);
+		v /= 2;
+		EXPECT_EQ(v.vector(), original * -1.5);
+		EXPECT_EQ(v.frameData(), metadata);
+	};
+	check(enu);
+	check(ned);
+	check(VecECEF(enu));
+	check(ECEF(8_m, -6_m, 4_m) - ECEF(1_m, 2_m, 3_m));
+}
+
+TEST_F(VectorTest, scalarArithmeticPromotesStorage)
+{
+	using namespace units::literals;
+	constexpr LLA site(42_deg, -71_deg, 75_m);
+	constexpr VectorENU<Datum, feet, float> v(feet<float>(8), feet<float>(-6), feet<float>(4), site, 2023.75_yr);
+	constexpr auto scaled = v * 0.25;
+	static_assert(std::same_as<decltype(scaled), const VectorENU<Datum, feet, double>>);
+	static_assert(scaled.east().raw() == 2.0 && scaled.frameData().date == 2023.75_yr);
+	EXPECT_EQ(scaled.east(), 2_ft);
+	EXPECT_EQ(scaled.north(), -1.5_ft);
+	EXPECT_EQ(scaled.up(), 1_ft);
+	EXPECT_EQ(scaled.frameData(), v.frameData());
+}
+
 //======================================================
 // Group C: Vector ↔ Vector implicit conversions
 // Truth data from MATLAB at lat=0, lon=0

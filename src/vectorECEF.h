@@ -385,7 +385,7 @@ constexpr EcefPoint operator-(EcefPoint lhs, const AnyVector& rhs)
 //  SCALAR MULTIPLY / DIVIDE (ECEF)
 //----------------------------------
 
-template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
+template<class Datum, template<class> class VecUnits, typename T, typename S>
 	requires(std::is_arithmetic_v<S>)
 constexpr VectorECEF<Datum, VecUnits, std::common_type_t<T, S>>
 operator*(const VectorECEF<Datum, VecUnits, T>& v, const S s)
@@ -400,7 +400,7 @@ operator*(const VectorECEF<Datum, VecUnits, T>& v, const S s)
 	return out;
 }
 
-template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
+template<class Datum, template<class> class VecUnits, typename T, typename S>
 	requires(std::is_arithmetic_v<S>)
 constexpr VectorECEF<Datum, VecUnits, std::common_type_t<T, S>>
 operator*(const S s, const VectorECEF<Datum, VecUnits, T>& v)
@@ -408,7 +408,7 @@ operator*(const S s, const VectorECEF<Datum, VecUnits, T>& v)
 	return v * s;
 }
 
-template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
+template<class Datum, template<class> class VecUnits, typename T, typename S>
 	requires(std::is_arithmetic_v<S>)
 constexpr VectorECEF<Datum, VecUnits, std::common_type_t<T, S>>
 operator/(const VectorECEF<Datum, VecUnits, T>& v, const S s)
@@ -427,7 +427,7 @@ operator/(const VectorECEF<Datum, VecUnits, T>& v, const S s)
 //  COMPOUND ASSIGN (ECEF)
 //----------------------------------
 
-template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
+template<class Datum, template<class> class VecUnits, typename T, typename S>
 	requires(std::is_arithmetic_v<S>)
 constexpr VectorECEF<Datum, VecUnits, T>&
 operator*=(VectorECEF<Datum, VecUnits, T>& v, const S s)
@@ -436,7 +436,7 @@ operator*=(VectorECEF<Datum, VecUnits, T>& v, const S s)
 	return v;
 }
 
-template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
+template<class Datum, template<class> class VecUnits, typename T, typename S>
 	requires(std::is_arithmetic_v<S>)
 constexpr VectorECEF<Datum, VecUnits, T>&
 operator/=(VectorECEF<Datum, VecUnits, T>& v, const S s)

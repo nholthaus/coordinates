@@ -47,6 +47,7 @@
 
 #include "frameOfReference.h"
 #include "positionGeodetic.h"
+#include "vectorECEF.h"
 
 inline namespace coordinates
 {
@@ -191,8 +192,12 @@ inline namespace coordinates
 		[[nodiscard]] constexpr distance_unit_type down() const
 		{ return m_down; }
 
-		[[nodiscard]] constexpr frame_data_type frameData() const
-		{ return m_frameData; }
+		[[nodiscard]] constexpr frame_data_type frameData() const { return m_frameData; }
+		constexpr void setFrameData(const frame_data_type& data) { m_frameData = data; }
+
+		constexpr void setNorth(const distance_unit_type& north) { m_north = north; }
+		constexpr void setEast(const distance_unit_type& east)   { m_east = east; }
+		constexpr void setDown(const distance_unit_type& down)   { m_down = down; }
 
 		/**
 		 * @brief		Vector as a tuple.
@@ -312,43 +317,32 @@ constexpr NedPoint operator-(NedPoint lhs, const VectorNED<typename coordinates:
 //----------------------------------
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
-	requires(std::is_arithmetic_v<S>)
-constexpr VectorNED<Datum, VecUnits, std::common_type_t<T, S>>
-operator*(const VectorNED<Datum, VecUnits, T>& v, const S s)
+    requires(std::is_arithmetic_v<S>)
+constexpr VectorNED<Datum, VecUnits, std::common_type_t<T, S>> operator*(const VectorNED<Datum, VecUnits, T>& v, const S s)
 {
 	using R = std::common_type_t<T, S>;
-	VectorNED<Datum, VecUnits, R> out(
-		VecUnits<R>(v.north()) * static_cast<R>(s),
-		VecUnits<R>(v.east())  * static_cast<R>(s),
-		VecUnits<R>(v.down())  * static_cast<R>(s),
-		v.frameData().origin,
-		v.date()
-	);
+	VectorNED<Datum, VecUnits, R> out;
+	out.setNorth(VecUnits<R>(v.north()) * static_cast<R>(s));
+	out.setEast(VecUnits<R>(v.east()) * static_cast<R>(s));
+	out.setDown(VecUnits<R>(v.down()) * static_cast<R>(s));
 	out.setFrameData(v.frameData());
 	return out;
 }
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
-	requires(std::is_arithmetic_v<S>)
-constexpr VectorNED<Datum, VecUnits, std::common_type_t<T, S>>
-operator*(const S s, const VectorNED<Datum, VecUnits, T>& v)
-{
-	return v * s;
-}
+    requires(std::is_arithmetic_v<S>)
+constexpr VectorNED<Datum, VecUnits, std::common_type_t<T, S>> operator*(const S s, const VectorNED<Datum, VecUnits, T>& v)
+{ return v * s; }
 
 template<is_datum Datum, template<class> class VecUnits, typename T, typename S>
-	requires(std::is_arithmetic_v<S>)
-constexpr VectorNED<Datum, VecUnits, std::common_type_t<T, S>>
-operator/(const VectorNED<Datum, VecUnits, T>& v, const S s)
+    requires(std::is_arithmetic_v<S>)
+constexpr VectorNED<Datum, VecUnits, std::common_type_t<T, S>> operator/(const VectorNED<Datum, VecUnits, T>& v, const S s)
 {
 	using R = std::common_type_t<T, S>;
-	VectorNED<Datum, VecUnits, R> out(
-		VecUnits<R>(v.north()) / static_cast<R>(s),
-		VecUnits<R>(v.east())  / static_cast<R>(s),
-		VecUnits<R>(v.down())  / static_cast<R>(s),
-		v.frameData().origin,
-		v.date()
-	);
+	VectorNED<Datum, VecUnits, R> out;
+	out.setNorth(VecUnits<R>(v.north()) / static_cast<R>(s));
+	out.setEast(VecUnits<R>(v.east()) / static_cast<R>(s));
+	out.setDown(VecUnits<R>(v.down()) / static_cast<R>(s));
 	out.setFrameData(v.frameData());
 	return out;
 }

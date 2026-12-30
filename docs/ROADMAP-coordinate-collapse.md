@@ -28,14 +28,20 @@ operand's axes. Preserve these cases when changing the shared conversion path.
 `VecECEF`, `VecENU` and `VecNED` still select three separate classes in
 [coordinates.h](../src/coordinates.h).
 
-1. Cover scalar multiplication and division on all three legacy classes, including
-   compound assignment. Check the units, result representation, origin and date.
-2. Support the [ENU direction factory](../src/vectorENU.h) on the general vector.
-   Preserve its one-metre convention, the origin's date and the azimuth measured
-   clockwise from north. At zero elevation, 90° must point east.
-3. Compare construction, component names, point differences, point offsets and
-   frame checks before replacing legacy implementations. Preserve supported calls
-   through adapters where needed. Document any source incompatibility.
+All three legacy families support scalar multiplication and division. ECEF
+displacements returned by point subtraction carry a horizontal datum. They
+support the same scaling operations as vectors constructed with a full datum.
+
+For an ENU length vector, `Vector<ENUFrame<Datum>>::fromAER(azimuth, elevation, site)`
+creates a one-metre direction at the site's origin and observation date.
+The [legacy factory](../src/vectorENU.h) forwards to it. At zero elevation,
+90° clockwise from north points east.
+
+**Still open.** Compare construction, component names, point differences, point
+offsets and frame checks before replacing legacy implementations. Legacy
+`vector()` returns a Cartesian tuple in metres even for feet-backed vectors.
+The general vector exposes its storage unit. Preserve supported calls through
+adapters where needed and document any source incompatibility.
 
 Use the [legacy tests](../test/vectorTest.h) alongside the [general vector tests](../test/vectorFirstClassTest.h).
 Include mixed scales, different anchors and tiny offsets at Earth-scale positions.

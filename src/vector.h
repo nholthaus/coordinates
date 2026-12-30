@@ -51,6 +51,7 @@
 
 #include <units.h>
 
+#include "angles.h"
 #include "coordinate.h"
 #include "coordinates_fwd.h"
 #include "frameOfReference.h"
@@ -63,6 +64,9 @@ inline namespace coordinates
 	{
 		namespace detail
 		{
+			template<class T, class Kind>
+			concept look_angle = units::traits::is_angle_unit_v<T> || std::same_as<T, Kind>;
+
 			// Legacy vectors expose metres through vector(), regardless of their internal storage unit.
 			template<class V>
 			using vector_unit_t = std::tuple_element_t<0, typename vector_traits<V>::tuple_type>;
@@ -209,6 +213,23 @@ inline namespace coordinates
 		    : m_vector(x, y, z)
 		    , m_frameData(PositionGeodetic<datum_type>(origin).point(), dateOfObservation)
 		{
+		}
+
+		/// A one-metre ENU direction at the origin's observation date. Azimuth increases clockwise from north.
+		/// Elevation is positive above the local horizon. Angles may have independent units.
+		template<class Azimuth, class Elevation, class Datum, template<class> class AngleUnits, template<class> class HeightUnits>
+		    requires(traits::detail::look_angle<Azimuth, angles::Azimuth> && traits::detail::look_angle<Elevation, angles::Elevation> &&
+		             (std::same_as<Frame, ENUFrame<Datum>> || std::same_as<Frame, ENUFrame<ecef_horizontal_datum_t<Datum>>>) &&
+		             units::Length<Unit> && std::floating_point<typename Unit::underlying_type>)
+		[[nodiscard]] static Vector fromAER(Azimuth azimuth, Elevation elevation, const PositionGeodetic<Datum, AngleUnits, HeightUnits>& origin)
+		{
+			// Use the graph's mixed-unit conversion boundary for the two independent origin angles.
+			const FrameData data(dispatchers::sphericalComponents(origin.point()), origin.date());
+			const SphericalTuple look(angles::Azimuth(azimuth).to<degrees<>>(), angles::Elevation(elevation).to<degrees<>>(), meters<>(1));
+			const auto enu = convert<AERFrame<datum_type>, Frame>(look, data);
+			Vector result(enu.x(), enu.y(), enu.z());
+			result.setFrameData(data);
+			return result;
 		}
 
 		/// Preserve the anchor and date through changes of units or axes on one horizontal datum.
@@ -391,6 +412,13 @@ inline namespace coordinates
 	[[nodiscard]] constexpr Vector<Frame, Unit> operator*(units::dimensionless<> factor, Vector<Frame, Unit> v)
 	{
 		return v *= factor;
+	}
+
+	/// A vector divided by a dimensionless divisor.
+	template<class Frame, class Unit>
+	[[nodiscard]] constexpr Vector<Frame, Unit> operator/(Vector<Frame, Unit> v, units::dimensionless<> divisor)
+	{
+		return v /= divisor;
 	}
 }    // namespace coordinates
 

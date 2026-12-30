@@ -65,6 +65,12 @@ inline namespace coordinates
 		using VecENU   = Vector<coordinateFrames::ENUFrame<Wgs>>;
 		using VecNED   = Vector<coordinateFrames::NEDFrame<Wgs>>;
 
+		template<class V, class Azimuth, class Elevation>
+		static consteval bool acceptsLookAngles()
+		{
+			return requires(Azimuth az, Elevation el, const PositionGeodetic<Wgs>& site) { V::fromAER(az, el, site); };
+		}
+
 		// Including the legacy ECEF overloads must not make unrelated quantities appear addable.
 		template<class L, class R>
 		static consteval bool rejectsArithmetic()
@@ -189,6 +195,47 @@ inline namespace coordinates
 	//======================================================
 	//	Vector<Frame> -- algebra
 	//======================================================
+
+	TEST_F(VectorFirstClassTest, directionFromAER)
+	{
+		static_assert(acceptsLookAngles<VecENU, angles::Azimuth, angles::Elevation>());
+		static_assert(!acceptsLookAngles<VecENU, angles::Elevation, angles::Azimuth>());
+		static_assert(!acceptsLookAngles<VecECEF, degrees<>, degrees<>>());
+		static_assert(!acceptsLookAngles<Vector<VecENU::reference_frame, units::velocity::meters_per_second<>>, degrees<>, degrees<>>());
+		const PositionGeodetic<Wgs> site(0_deg, 0_deg, 50_m, 2022.5_yr);
+		const auto east = VecENU::fromAER(90_deg, 0_deg, site);
+		EXPECT_UNITS_NEAR(1_m, east.components().x(), 1e-12_m);
+		EXPECT_UNITS_NEAR(0_m, east.components().y(), 1e-12_m);
+		EXPECT_UNITS_NEAR(0_m, east.components().z(), 1e-12_m);
+		EXPECT_EQ(east.frameData(), FrameData(site.point(), site.date()));
+		using Horizontal = Vector<coordinateFrames::ENUFrame<WgsHoriz>>;
+		const auto north = Horizontal::fromAER(0_rad, 0_deg, site);
+		EXPECT_UNITS_NEAR(1_m, north.components().y(), 1e-12_m);
+		EXPECT_EQ(north.frameData(), east.frameData());
+		const auto half = east / dimensionless<>(2);
+		EXPECT_EQ(half.frameData(), east.frameData());
+		EXPECT_UNITS_NEAR(0.5_m, half.magnitude(), 1e-12_m);
+	}
+
+	TEST_F(VectorFirstClassTest, directionFromMixedUnits)
+	{
+		using Local = Vector<VecENU::reference_frame, feet<>>;
+		const PositionGeodetic<Wgs, radians, feet> site(0.5_rad, -1_rad, 100_ft, 2021.5_yr);
+		const auto direction = Local::fromAER(90_deg, radians<>(30_deg), site);
+		const auto tagged = Local::fromAER(angles::Azimuth(90_deg), angles::Elevation(30_deg), site);
+		EXPECT_UNITS_NEAR(meters<>(std::sqrt(3.0) / 2), direction.components().x(), 1e-12_m);
+		EXPECT_UNITS_NEAR(0_m, direction.components().y(), 1e-12_m);
+		EXPECT_UNITS_NEAR(0.5_m, direction.components().z(), 1e-12_m);
+		EXPECT_UNITS_NEAR(1_m, direction.magnitude(), 1e-12_m);
+		EXPECT_UNITS_NEAR(0.5_m, tagged.components().z(), 1e-12_m);
+		EXPECT_UNITS_NEAR(0.5_rad, std::get<0>(direction.frameData().origin), 1e-12_rad);
+		EXPECT_UNITS_NEAR(-1_rad, std::get<1>(direction.frameData().origin), 1e-12_rad);
+		EXPECT_UNITS_NEAR(100_ft, std::get<2>(direction.frameData().origin), 1e-12_ft);
+		EXPECT_EQ(site.date(), direction.date());
+		const auto legacy = VectorENU<Wgs, feet>::fromAER(90_deg, 30_deg, site);
+		EXPECT_UNITS_NEAR(direction.components().x(), legacy.east(), 1e-12_m);
+		EXPECT_EQ(legacy.frameData(), direction.frameData());
+	}
 
 	TEST_F(VectorFirstClassTest, frameVectorAlgebra)
 	{
