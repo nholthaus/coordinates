@@ -12,6 +12,18 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- Construct a geodetic point with `heights::AboveGroundLevel{100_ft}` or choose a source
+  with `heights::AboveGroundLevel{100_ft, terrain}`. Recover clearance with `terrain.heightAboveGround(point)`.
+- **Height migration.** Terrain visibility now honors the input datum. Use
+  `PositionGeodetic<datums::WGS84_G1674_MSL>` for EGM96 heights formerly passed as plain `LLA`.
+  A missing correction produces an explicit error. Hit coordinates use the observer's datum.
+- `EarthRotation` and `ECIFrame` use caller-supplied UT1 for spin-only position conversions.
+  Tangential velocity and centrifugal acceleration join the Coriolis term. Local terms
+  preserve the input origin and date and reject mismatched local frames.
+- Legacy vector scaling preserves frame information. The general ENU vector now accepts `fromAER`.
+- Standalone map projections, a reversible raster viewport and geographic overlays
+  including a bank-aware aircraft symbol. See [drawing maps](docs/maps.md).
+
 - `Terrain` accepts a caller-selected elevation source with a typed horizontal
   and vertical reference. `DTEDTiles` reads an explicit directory. Checked
   elevation, visibility and ray queries distinguish missing coverage from a

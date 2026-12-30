@@ -18,9 +18,9 @@ for the shared implementation.
 
 The [changelog](../CHANGELOG.md) records the public quantities. The [angle](../test/anglesTest.h)
 and [range tests](../test/rangesTest.h) check the actual return types.
-[Above-ground height](https://github.com/nholthaus/coordinates/issues/16) needs a terrain
-source, a known vertical reference and a defined outcome when coverage is missing.
-The [checked terrain interface](../src/terrain.h) provides the source and sample status.
+[Above-ground height](https://github.com/nholthaus/coordinates/issues/16) uses `AboveGroundLevel{100_ft}`
+or an explicit source. The [checked terrain interface](../src/terrain.h) converts the
+vertical reference and returns a typed clearance or a reason it is unavailable.
 
 ## B. Conversions
 
