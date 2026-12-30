@@ -122,18 +122,16 @@ int main(const int argc, char** argv)
 
 	HillshadeCanvas canvas(&tile, 9.0_arcsec);
 
-	// The tower: a 10 ft mast on a hilltop. tile.elevation() is a typed length (meters); adding a feet mast
-	// just works -- units converts feet<->meters and the sum is the antenna's MSL altitude, no manual math.
+	// Place the antenna ten feet above this directory's terrain, in the DTED height reference.
 	const units::angle::degrees<> siteLat{37.66389}, siteLon{-114.85825};
 	const units::length::feet<>   towerHeight{10.0};
-	const auto                    floorElev = tile.elevation(siteLat, siteLon);
-	const Lla                     antenna(siteLat, siteLon, floorElev + towerHeight);
-	const Pixel                   antennaPixel = canvas.project(siteLat, siteLon);
 	const Terrain                 terrain{DTEDTiles{std::filesystem::absolute(tilePath).parent_path()}};
+	const Lla                     antenna(siteLat, siteLon, heights::AboveGroundLevel{towerHeight, terrain});
+	const Pixel                   antennaPixel = canvas.project(antenna);
 	const LineOfSight             los(antenna, terrain, LineOfSightOptions{});
 
 	std::cout << "=== Tower RF horizon scan ===\n"
-	          << std::format("Tower: {:.4f}, {:.4f}  floor {:.0f} m + {:.0f} ft antenna\n", siteLat.value(), siteLon.value(), floorElev.value(), towerHeight.value())
+	          << std::format("Tower: {:.4f}, {:.4f}  antenna {:.0f} ft above ground, {:.0f} m MSL\n", siteLat.value(), siteLon.value(), towerHeight.value(), antenna.altitude().value())
 	          << "Beam: 0 deg elevation (level), azimuth sweeping a full 360 deg turn, 0 roll.\n";
 
 	// One full turn -- the last frame's ray meets the first frame's, so the video loops seamlessly.

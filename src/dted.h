@@ -94,6 +94,21 @@ inline namespace coordinates
 		};
 	}
 
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+	/// The default is restricted to DTED's horizontal reference. Explicit datasets bypass the singleton.
+	template<>
+	struct terrainDetail::DefaultSource<horizontalDatums::WGS84_G1674>
+	{
+		[[nodiscard]] TerrainResult<DTEDTiles::reading> sample(angles::Latitude lat, angles::Longitude lon) const
+		{
+			const auto height = DTEDTileManager::instance().sample(lat.to<degrees<>>(), lon.to<degrees<>>());
+			if (!height)
+				return std::unexpected(height.error());
+			return DTEDTiles::reading{*height};
+		}
+	};
+#endif
+
 	inline namespace datums
 	{
 		//	----------------------------------------------------------------------------

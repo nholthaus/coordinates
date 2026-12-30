@@ -60,6 +60,7 @@
 #include "frameAxes.h"
 #include "frameOfReference.h"
 #include "point.h"
+#include "terrain.h"
 
 inline namespace coordinates
 {
@@ -109,7 +110,8 @@ inline namespace coordinates
 		    requires((sizeof...(Rest) + 1 == std::tuple_size_v<Tuple>
 		              || (sizeof...(Rest) + 1 == std::tuple_size_v<Tuple> + 1
 		                  && std::same_as<std::remove_cvref_t<std::tuple_element_t<sizeof...(Rest), std::tuple<First, Rest...>>>, years<>>))
-		             && std::convertible_to<First, std::tuple_element_t<0, Tuple>>)
+		             && std::convertible_to<First, std::tuple_element_t<0, Tuple>>
+		             && (!heights::is_above_ground_level<Rest> && ...))
 		explicit constexpr Coordinate(First first, Rest... rest)
 		{
 			auto packed = std::forward_as_tuple(std::move(first), std::move(rest)...);
@@ -142,6 +144,16 @@ inline namespace coordinates
 		/// The stored type of axis `I` (from the frame's `Tuple`, which is complete here).
 		template<std::size_t I>
 		using slot_type = std::tuple_element_t<I, Tuple>;
+
+		/// Resolve terrain exactly once. The position stores its ordinary datum height and observation date.
+		template<class Dataset>
+		    requires std::same_as<Frame, coordinateFrames::Geodetic3DFrame<datum_type>> &&
+		             requires(const Dataset& source) { terrainDetail::groundFor<datum_type>(source); }
+		explicit Coordinate(slot_type<0> lat, slot_type<1> lon, const heights::AboveGroundLevel<Dataset>& agl,
+		                    years<> date = datum_type::epoch())
+		    : Coordinate(lat, lon, terrainDetail::resolveHeight<datum_type>(lat, lon, agl), date)
+		{
+		}
 
 		/// The geodetic origin type a local frame is pinned to.
 		using local_origin_type = PositionGeodetic<datum_type>;

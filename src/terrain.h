@@ -168,7 +168,59 @@ inline namespace coordinates
 			return elevation(p.latitude(), p.longitude());
 		}
 
+		/// Measure clearance in the source reference. A top-surface model cannot identify bare ground.
+		template<class Position>
+		    requires (elevation_type::surface != TerrainSurface::TopSurface) &&
+		             requires(const Terrain& field, const Position& p) {
+			             field.elevation(p);
+			             typename Position::datum_type::vertical_datum;
+			             p.altitude();
+		             }
+		[[nodiscard]] TerrainResult<heights::Clearance> heightAboveGround(const Position& p) const
+		{
+			const auto ground = elevation(p);
+			if (!ground)
+				return std::unexpected(ground.error());
+			const auto height = terrainDetail::convertHeight<typename Position::datum_type::vertical_datum,
+			                                                typename elevation_type::vertical_reference>(
+			    p.latitude().template to<degrees<>>(), p.longitude().template to<degrees<>>(),
+			    p.altitude().template to<meters<>>());
+			if (!height)
+				return std::unexpected(height.error());
+			return heights::Clearance(*height - ground->height.template to<meters<>>());
+		}
+
 	private:
 		Source m_source;
 	};
+
+	namespace terrainDetail
+	{
+		// A reader may supply a default source for its horizontal reference.
+		template<class Horizontal>
+		struct DefaultSource {};
+
+		template<class Datum, class Source>
+		    requires std::same_as<typename Datum::horizontal_datum, typename Terrain<Source>::elevation_type::horizontal_datum> &&
+		             (Terrain<Source>::elevation_type::surface != TerrainSurface::TopSurface) &&
+		             (!is_topography<typename Datum::vertical_datum>)
+		[[nodiscard]] const Terrain<Source>& groundFor(const Terrain<Source>& terrain) { return terrain; }
+
+		template<class Datum>
+		    requires is_terrain_source<DefaultSource<typename Datum::horizontal_datum>> &&
+		             (!is_topography<typename Datum::vertical_datum>)
+		[[nodiscard]] auto groundFor(const heights::DefaultTerrain&)
+		{
+			return Terrain{DefaultSource<typename Datum::horizontal_datum>{}};
+		}
+
+		template<class Datum, class Dataset>
+		[[nodiscard]] meters<> resolveHeight(degrees<> lat, degrees<> lon, const heights::AboveGroundLevel<Dataset>& agl)
+		{
+			const auto ground = valueOrThrow(groundFor<Datum>(agl.terrain).elevation(lat, lon));
+			const auto height = ground.height.template to<meters<>>() + agl.height.template to<meters<>>();
+			return valueOrThrow(convertHeight<typename decltype(ground)::vertical_reference, typename Datum::vertical_datum>(
+			    lat, lon, height));
+		}
+	}
 }    // namespace coordinates

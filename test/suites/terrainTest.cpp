@@ -57,6 +57,24 @@ namespace
 	static_assert(Terrain{Plane{0_m}}.elevation(0_deg, 0_deg)->height.raw() == 0);
 	static_assert(Terrain{Canopy{}}.elevation(0_deg, 180_deg)->height.raw() == 10);
 
+	using SeaLevel = PositionGeodetic<datums::WGS84_G1674_MSL>;
+	using heights::AboveGroundLevel;
+	using ExplicitHeight = AboveGroundLevel<Terrain<Plane>>;
+	static_assert(std::constructible_from<LLA, degrees<>, degrees<>, ExplicitHeight>);
+	static_assert(!std::constructible_from<ECEF, meters<>, meters<>, ExplicitHeight>);
+	static_assert(!std::constructible_from<PositionGeodetic<datums::NAD83>, degrees<>, degrees<>, ExplicitHeight>);
+	static_assert(!std::constructible_from<LLA, degrees<>, degrees<>, AboveGroundLevel<Terrain<Canopy>>>);
+	static_assert(!std::constructible_from<AboveGroundLevel<>, heights::Ellipsoidal>);
+	static_assert(!std::constructible_from<AboveGroundLevel<>, heights::Orthometric>);
+	static_assert(!std::convertible_to<ExplicitHeight, heights::Ellipsoidal>);
+	static_assert(!std::convertible_to<ExplicitHeight, heights::Orthometric>);
+	static_assert(!std::convertible_to<heights::Clearance, heights::Orthometric>);
+#if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
+	static_assert(std::constructible_from<LLA, degrees<>, degrees<>, AboveGroundLevel<>>);
+#else
+	static_assert(!std::constructible_from<LLA, degrees<>, degrees<>, AboveGroundLevel<>>);
+#endif
+
 	template<class T>
 	void expectError(const TerrainResult<T>& result, TerrainError error)
 	{
@@ -79,6 +97,32 @@ namespace
 		expectError(invalid.elevation(0_deg, 0_deg), TerrainError::ReadFailure);
 	}
 
+	TEST(Terrain, ResolvesClearanceAtTheSuppliedLocation)
+	{
+		const Terrain field{Plane{-5_m, 0.1, 0.2}};
+		const SeaLevel mast(0_deg, 0_deg, AboveGroundLevel{100_ft, field}, 2020_yr);
+		EXPECT_NEAR(25.48, mast.altitude().value(), 1e-10);
+		EXPECT_EQ(2020_yr, mast.date());
+		const auto height = field.heightAboveGround(mast);
+		ASSERT_TRUE(height);
+		EXPECT_NEAR(30.48, height->value(), 1e-10);
+		EXPECT_DOUBLE_EQ(-5, SeaLevel(0_deg, 0_deg, AboveGroundLevel{0_m, field}).altitude().value());
+		EXPECT_DOUBLE_EQ(-8, SeaLevel(0_deg, 0_deg, AboveGroundLevel{-3_m, field}).altitude().value());
+		EXPECT_THROW((void)SeaLevel(0_deg, 0.15_deg, AboveGroundLevel{5_m, field}), TerrainException);
+		EXPECT_THROW((void)SeaLevel(2_deg, 0_deg, AboveGroundLevel{5_m, field}), TerrainException);
+		expectError(field.heightAboveGround(SeaLevel(0_deg, 0.15_deg, 3_m)), TerrainError::NoData);
+#if defined(COORDINATES_ENABLE_EGM96) && COORDINATES_ENABLE_EGM96
+		const LLA gps(0_deg, 0_deg, AboveGroundLevel{100_ft, field});
+		EXPECT_NEAR(42.642, gps.altitude().value(), 1e-10);
+		const auto clearance = field.heightAboveGround(gps);
+		ASSERT_TRUE(clearance);
+		EXPECT_NEAR(30.48, clearance->value(), 1e-10);
+#else
+		EXPECT_THROW((void)LLA(0_deg, 0_deg, AboveGroundLevel{5_m, field}), TerrainException);
+		expectError(field.heightAboveGround(LLA(0_deg, 0_deg, 0_m)), TerrainError::ConversionUnavailable);
+#endif
+	}
+
 #if defined(COORDINATES_ENABLE_DTED) && COORDINATES_ENABLE_DTED
 	TEST(Terrain, DtedIsASelectedSourceAndMissingGroundCannotDefineAGL)
 	{
@@ -86,6 +130,15 @@ namespace
 		const auto site = field.elevation(LLA(-12.98_deg, 141.98_deg, 100_m));
 		ASSERT_TRUE(site.has_value());
 		EXPECT_NEAR(17.0, site->height.raw(), 1e-8);
+		const SeaLevel mast(-12.98_deg, 141.98_deg, AboveGroundLevel{100_ft});
+		const SeaLevel explicitMast(-12.98_deg, 141.98_deg, AboveGroundLevel{100_ft, field});
+		EXPECT_NEAR(47.48, mast.altitude().value(), 1e-8);
+		EXPECT_NEAR(47.48, explicitMast.altitude().value(), 1e-8);
+		EXPECT_THROW((void)SeaLevel(-60_deg, 0_deg, AboveGroundLevel{100_ft}), TerrainException);
+#if defined(COORDINATES_ENABLE_EGM96) && COORDINATES_ENABLE_EGM96
+		const LLA gps(-12.98_deg, 141.98_deg, AboveGroundLevel{100_ft});
+		EXPECT_NEAR(47.48, SeaLevel(gps).altitude().value(), 1e-8);
+#endif
 		const auto zero = field.elevation(-13_deg, 141_deg);
 		ASSERT_TRUE(zero.has_value());
 		EXPECT_EQ(0, zero->height.raw());
@@ -95,7 +148,6 @@ namespace
 #endif
 
 #if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
-	using SeaLevel = PositionGeodetic<datums::WGS84_G1674_MSL>;
 	using Engine = LineOfSight<datums::WGS84_G1674, Terrain<Plane>>;
 	static_assert(!std::constructible_from<Engine, LLA>);
 	static_assert(!std::constructible_from<LineOfSight<datums::WGS84_G1674, Terrain<Canopy>>, LLA, Terrain<Canopy>>);

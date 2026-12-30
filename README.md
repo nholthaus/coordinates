@@ -1294,6 +1294,34 @@ The source owns its interpolation, validity mask and storage policy. For an
 orthometric dataset use its geoid as the vertical reference. Naming a geoid
 does not load a correction grid or change the reference of the input heights.
 
+## Height above ground
+
+Pass a clearance in the altitude slot to place a point relative to the ground.
+The position reads the selected terrain once and stores the height in its own
+datum. For example, a mast on a 17 m EGM96 surface has a top at 47.48 m EGM96.
+
+```cpp
+using namespace coordinates;
+using namespace units::literals;
+using heights::AboveGroundLevel;
+const Terrain terrain{DTEDTiles{"site"}};
+const PositionGeodetic<WGS84_G1674_MSL> mast(-12.98_deg, 141.98_deg, AboveGroundLevel{100_ft, terrain});
+const auto clearance = terrain.heightAboveGround(mast);  // Checked result, 30.48 m
+
+// With DTED enabled, omitting the dataset selects the default DTED directory.
+const LLA gps(-12.98_deg, 141.98_deg, AboveGroundLevel{100_ft});
+```
+
+Set `DTED_ROOT_DIR` before the first default lookup. It defaults to the
+working directory. A selected source takes precedence. Matching MSL
+references need no geoid table. The ellipsoidal `LLA` example needs EGM96.
+Zero means on the surface. Negative values place the point below it.
+An unavailable elevation or height conversion throws `TerrainException`
+during construction. `heightAboveGround` returns a checked result instead.
+Use a dataset in the same horizontal frame and verify its surface. The
+compiler rejects a known top-surface model for ground clearance. DTED
+has an unspecified surface, so confirm what its elevations represent.
+
 ## Visibility
 
 With line of sight enabled, supply an orthometric terrain source. Use

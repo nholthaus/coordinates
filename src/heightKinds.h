@@ -46,6 +46,7 @@
 
 #include <units.h>
 #include <units/kind.h>
+#include <utility>
 
 inline namespace coordinates
 {
@@ -62,6 +63,34 @@ inline namespace coordinates
 
 		/// A height above the geoid (orthometric / mean-sea-level height, e.g. what a map or DTED reports).
 		using Orthometric = units::kind<"orthometric_height", units::length::meters<double>>;
+
+		/// A distance above the local ground. This tag cannot be substituted for a datum height.
+		using Clearance = units::kind<"ground_clearance", units::length::meters<double>>;
+
+		struct DefaultTerrain {};
+
+		/// Defer the terrain lookup until a geodetic position supplies latitude and longitude.
+		/// A selected dataset is carried by value, so an expression can outlive its original source.
+		template<class Dataset = DefaultTerrain>
+		struct AboveGroundLevel
+		{
+			explicit constexpr AboveGroundLevel(units::length::meters<> distance, Dataset source = {})
+			    : height(distance), terrain(std::move(source)) {}
+
+			Clearance height;
+#if __has_cpp_attribute(msvc::no_unique_address)
+			[[msvc::no_unique_address]]
+#else
+			[[no_unique_address]]
+#endif
+			Dataset terrain;
+		};
+
+		template<class T>
+		inline constexpr bool is_above_ground_level = false;
+
+		template<class Dataset>
+		inline constexpr bool is_above_ground_level<AboveGroundLevel<Dataset>> = true;
 	}    // namespace heights
 }    // namespace coordinates
 
