@@ -198,6 +198,16 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Fixed
 
+- Curved terrain sightlines use the geoid height at each sample. Disabling
+  early exit still checks for obstruction by the ellipsoid. Vertical rays
+  report a ground hit at zero surface distance when it lies ahead (#17, #19, #20).
+- Free vectors between Earth-fixed and local frames preserve small velocities
+  across datum changes by applying rotation and scale without translation (#18).
+- Point dot products use the left origin even when the right point is
+  expressed in a different coordinate frame (#22).
+- `Camera::lookAt` keeps the image axes distinct when looking straight up
+  or down. A coincident eye and target now throw `std::invalid_argument` (#23).
+
 - Point `+=` and `-=` now respect local origins inherited through fixed mounts.
   Their results agree with `+` and `-` when the two anchors differ.
 

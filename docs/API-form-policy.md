@@ -54,7 +54,11 @@ Use `departure.inverseTo(arrival)` when several results come from the same solve
 
 Before adding a shortcut, trace the two types to their least common ancestor in the [frame graph](../src/frameOfReference.h). For example, `const AER look = offset;` takes an ENU offset through NED to azimuth, elevation and range when the origin is shared. The [axis shortcuts](../src/frameAxes.h) use those same edges. Changing the origin, even by height alone, requires a translation through Earth-fixed axes. A mount inherits the origin of its parent.
 
-[Equality](../src/point.h), [scalar tolerances, distances and cross products](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. For the same local frame at two origins, a point dot product uses the left origin. A mixed local and ECEF pair uses Earth-fixed axes and can give a different result. Express both points in the intended local frame first when the local origin matters. Per-axis tolerances supply their own axes. [Free vectors](../src/vector.h) rotate only as far as a shared mount parent when its frame data agree. A general affine path cancels translation by subtracting the transformed zero. A change of observer also needs relative motion.
+[Equality](../src/point.h), [scalar tolerances, distances and cross products](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. Per-axis tolerances supply their own axes.
+
+A point dot product measures both positions from the origin of the left point's nearest Cartesian frame. Expressing the right point in ECEF leaves that origin unchanged. Swapping the operands can change the origin and the result. To use a specific origin for both orders, convert both positions to that frame first.
+
+[Free vectors](../src/vector.h) rotate only as far as a shared mount parent when its frame data agree. Conversions between local and Earth-fixed axes apply datum rotations and scales at the observation dates and omit translations. Custom affine frames can use the difference between the transformed vector and the transformed zero. A change of observer also needs relative motion.
 
 ## Adding an operation
 
