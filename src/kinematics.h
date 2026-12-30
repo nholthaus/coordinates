@@ -92,7 +92,7 @@ inline namespace coordinates
 		/// @return		omega_ie as an ECEF-frame `AngularRateVector`.
 		//------------------------------------------------------------------------------------------------------
 		template<class HorizontalDatum>
-		[[nodiscard]] AngularRateVector<coordinateFrames::ECEFFrame<HorizontalDatum>> angularVelocity()
+		[[nodiscard]] constexpr AngularRateVector<coordinateFrames::ECEFFrame<HorizontalDatum>> angularVelocity()
 		{
 			using RadPerSec = units::angular_velocity::radians_per_second<>;
 			return AngularRateVector<coordinateFrames::ECEFFrame<HorizontalDatum>>(RadPerSec(0.0), RadPerSec(0.0), ROTATION_RATE);
@@ -154,30 +154,51 @@ inline namespace coordinates
 		        origin.date());
 	}
 
-	//------------------------------------------------------------------------------------------------------
-	//	FUNCTION: coriolisAcceleration [free]
-	//------------------------------------------------------------------------------------------------------
-	/// @brief		The Coriolis acceleration term `2 * omega x v` for a body moving at velocity `v` in a
-	///				frame rotating at angular rate `omega` (both expressed in the same frame).
-	/// @details	A pure cross product scaled by two; the caller supplies the total rotation rate of the
-	///				frame (e.g. `omega_ie + omega_en` for a local-level frame) and the body velocity, both in
-	///				that frame. This library computes the term; the integrator sums it into the acceleration.
-	/// @tparam		Frame	the common frame of the rate and the velocity.
-	/// @param[in]	omega		the frame's total angular rate.
-	/// @param[in]	velocity	the body's velocity in that frame.
-	/// @return		the Coriolis acceleration as an `AccelerationVector` in `Frame`.
-	//------------------------------------------------------------------------------------------------------
-	template<class Frame>
-	[[nodiscard]] AccelerationVector<Frame> coriolisAcceleration(const AngularRateVector<Frame>& omega, const VelocityVector<Frame>& velocity)
+	namespace kinematicsDetail
 	{
-		// omega (rad/s) x velocity (m/s) has units rad*m/s^2; a radian is dimensionless, so this is m/s^2.
-		using mps2      = units::acceleration::meters_per_second_squared<>;
-		const auto   w  = omega.vector();
-		const auto   v  = velocity.vector();
-		const double wx = std::get<0>(w).value(), wy = std::get<1>(w).value(), wz = std::get<2>(w).value();
-		const double vx = std::get<0>(v).value(), vy = std::get<1>(v).value(), vz = std::get<2>(v).value();
-		// 2 * (omega x v)
-		return AccelerationVector<Frame>(mps2(2.0 * (wy * vz - wz * vy)), mps2(2.0 * (wz * vx - wx * vz)), mps2(2.0 * (wx * vy - wy * vx)));
+		// Cancel one radian per differentiation after checking the local frame.
+		template<class Result, class Frame, class Unit>
+		[[nodiscard]] constexpr Result rotationTerm(const AngularRateVector<Frame>& omega, const Vector<Frame, Unit>& value)
+		{
+			const auto [x, y, z] = omega.cross(value).vector();
+			constexpr units::angle::radians<> radian(1.0);
+			Result result(x / radian, y / radian, z / radian);
+			result.setFrameData(value.frameData());
+			return result;
+		}
+	}    // namespace kinematicsDetail
+
+	/// @brief Velocity omega x r of a point fixed to a rotating frame, relative to its origin.
+	/// @param[in] omega Angular velocity of the moving frame relative to the observer.
+	/// @param[in] offset Displacement from the rotation origin, expressed in the same axes.
+	template<class Frame, class Unit>
+	    requires units::same_dimension<Unit, units::length::meters<>>
+	[[nodiscard]] constexpr VelocityVector<Frame> tangentialVelocity(const AngularRateVector<Frame>& omega, const Vector<Frame, Unit>& offset)
+	{
+		return kinematicsDetail::rotationTerm<VelocityVector<Frame>>(omega, offset);
+	}
+
+	/// @brief The positive transport term 2 omega x v added when expressing acceleration in the parent frame.
+	/// @details Subtract this term for the apparent acceleration seen by a rotating observer.
+	/// @param[in] omega Angular velocity of the rotating frame relative to its parent.
+	/// @param[in] velocity Velocity relative to the rotating frame, in the same axes as omega.
+	template<class Frame>
+	[[nodiscard]] constexpr AccelerationVector<Frame> coriolisAcceleration(const AngularRateVector<Frame>& omega, const VelocityVector<Frame>& velocity)
+	{
+		return kinematicsDetail::rotationTerm<AccelerationVector<Frame>>(omega, velocity) * units::dimensionless<>(2.0);
+	}
+
+	/// @brief Outward apparent acceleration -omega x (omega x r) in the rotating frame.
+	/// @details A point fixed to the rotating frame has the opposite (inward) centripetal
+	///          acceleration in a stationary frame when the rate is constant and the origin is fixed.
+	/// @param[in] omega Angular velocity of the rotating frame relative to its parent.
+	/// @param[in] offset Displacement from the rotation origin, expressed in the same axes.
+	template<class Frame, class Unit>
+	    requires units::same_dimension<Unit, units::length::meters<>>
+	[[nodiscard]] constexpr AccelerationVector<Frame> centrifugalAcceleration(const AngularRateVector<Frame>& omega, const Vector<Frame, Unit>& offset)
+	{
+		const auto velocity = tangentialVelocity(omega, offset);
+		return kinematicsDetail::rotationTerm<AccelerationVector<Frame>>(omega, velocity) * units::dimensionless<>(-1.0);
 	}
 }    // namespace coordinates
 

@@ -160,6 +160,51 @@ inline namespace coordinates
 		EXPECT_NEAR(std::get<2>(acc.vector()).value(), 0.0, 1e-18);
 		(void)mps2{};
 	}
+
+	template<class Rate, class V>
+	concept rotatingOffset = requires(Rate w, V r) { tangentialVelocity(w, r); centrifugalAcceleration(w, r); };
+
+	TEST_F(KinematicsTest, rotatingArmUsesTypedLengthsAndOutwardSign)
+	{
+		using Frame = coordinateFrames::ECEFFrame<WgsH>;
+		using rps   = units::angular_velocity::radians_per_second<>;
+		using km    = units::length::kilometers<>;
+		static_assert(rotatingOffset<EcefW, Vector<Frame, km>>);
+		static_assert(!rotatingOffset<EcefW, EcefV>);
+		static_assert(!rotatingOffset<EcefW, Vector<coordinateFrames::NEDFrame<Wgs>>>);
+		constexpr EcefW w(rps(0), rps(0), rps(2));
+		constexpr Vector<Frame> r(3_m, 4_m, 20_m);
+		constexpr auto v = tangentialVelocity(w, r);
+		constexpr auto a = centrifugalAcceleration(w, r);
+		static_assert(v.components().x().raw() == -8 && v.components().y().raw() == 6);
+		static_assert(a.components().x().raw() == 12 && a.components().y().raw() == 16 && a.components().z().raw() == 0);
+		constexpr auto c = coriolisAcceleration(w, v);
+		static_assert(c.components().x().raw() == -24 && c.components().y().raw() == -32);
+
+		const Vector<Frame, km> displaced(km(0.003), km(0.004), km(9));
+		EXPECT_NEAR(centrifugalAcceleration(w, displaced).magnitude().raw(), 20.0, 1e-13);
+		EXPECT_TRUE(centrifugalAcceleration(w, Vector<Frame>(0_m, 0_m, 20_m)).isNull());
+		EXPECT_TRUE(centrifugalAcceleration(EcefW{}, r).isNull());
+	}
+
+	TEST_F(KinematicsTest, localRateTermsKeepTheirBasisAndRejectAnotherOrigin)
+	{
+		using Frame = coordinateFrames::NEDFrame<Wgs>;
+		using rps   = units::angular_velocity::radians_per_second<>;
+		const PositionGeodetic<Wgs> origin(43_deg, 8_deg, 50_m);
+		const PositionGeodetic<Wgs> other(43_deg, 9_deg, 50_m);
+		const AngularRateVector<Frame> w(rps(0), rps(0), rps(1), origin, 2022_yr);
+		const Vector<Frame> arm(2_m, 0_m, 0_m, origin, 2022_yr);
+		const auto v = tangentialVelocity(w, arm);
+		EXPECT_EQ(v.frameData(), arm.frameData());
+		EXPECT_EQ(coriolisAcceleration(w, v).frameData(), arm.frameData());
+		EXPECT_EQ(centrifugalAcceleration(w, arm).frameData(), arm.frameData());
+		const Vector<Frame> remote(2_m, 0_m, 0_m, other, 2022_yr);
+		EXPECT_THROW((void)centrifugalAcceleration(w, remote), std::logic_error);
+		auto displaced = v;
+		displaced.setFrameData(remote.frameData());
+		EXPECT_THROW((void)coriolisAcceleration(w, displaced), std::logic_error);
+	}
 }    // namespace coordinates
 
 #endif    // kinematicsTest_h
