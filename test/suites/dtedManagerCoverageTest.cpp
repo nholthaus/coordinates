@@ -4,6 +4,9 @@
 #include "dtedTileManager.h"
 #include "dtedRawFileContents.h"
 #include "tileException.h"
+#if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+#include "lineOfSight.h"
+#endif
 
 #include <gtest/gtest.h>
 
@@ -97,6 +100,7 @@ namespace
 
 		void TearDown() override
 		{
+			fs::remove(root / "viewshed.ppm");
 			fs::remove(root / "w180_n89.dt0");
 			fs::remove(root / "e179_s90.dt0");
 			fs::remove(root);
@@ -116,6 +120,77 @@ namespace
 		EXPECT_EQ(170_m, reader.sample(89.5_deg, -179.5_deg).value());
 		EXPECT_EQ(570_m, reader.sample(-89.5_deg, 179.5_deg).value());
 	}
+
+#if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+	TEST_F(PolarTiles, ViewshedUsesNativePostsAndCanEvictTheBaseTileDuringVisibility)
+	{
+		struct SharedTiles
+		{
+			const DTEDTileManager& tiles;
+			TerrainResult<DTEDTiles::reading> sample(angles::Latitude lat, angles::Longitude lon) const
+			{
+				const auto height = tiles.sample(lat.to<units::degrees<>>(), lon.to<units::degrees<>>());
+				if (!height)
+					return std::unexpected(height.error());
+				return DTEDTiles::reading{*height};
+			}
+		};
+
+		using Site = PositionGeodetic<datums::WGS84_G1674_MSL>;
+		const Site north(89.5_deg, -179.5_deg, 1000_m), south(-89.5_deg, 179.5_deg, 1000_m);
+		const auto path = root / "viewshed.ppm";
+		for (const bool local : {true, false})
+		{
+			std::vector<unsigned char> reference;
+			for (const auto workers : {1u, 4u})
+			{
+				SCOPED_TRACE(testing::Message() << "local " << local << ", workers " << workers);
+				DTEDTileManager tiles(root);
+				tiles.setTileLimit(1);
+				LineOfSightOptions options;
+				options.threadCount = workers;
+				options.useEarthCurvature = false;
+				options.maxRange = 100_m;
+				const LineOfSight los(local ? north : south, Terrain{SharedTiles{tiles}}, options);
+				// The distant observer forces a different cell into the single-entry cache.
+				los.saveViewshedOverlayPPM(tiles.tile(89.5_deg, -179.5_deg), local ? 0_deg : 0.25_deg, path.string());
+				EXPECT_EQ(!local, tiles.isLoaded(-89.5_deg, 179.5_deg));
+
+				std::ifstream in(path, std::ios::binary);
+				std::string magic;
+				int width{}, height{}, maxValue{};
+				ASSERT_TRUE(in >> magic >> width >> height >> maxValue);
+				ASSERT_EQ("P6", magic);
+				ASSERT_EQ(local ? 21 : 5, width);
+				ASSERT_EQ(local ? 121 : 5, height);
+				in.get();
+				std::vector<unsigned char> rgb(3 * width * height);
+				ASSERT_TRUE(in.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size())));
+				if (local)
+				{
+					// The observer is at the centre. One post west is about 49 m away, three exceed the limit.
+					const auto centre = 3 * (60 * width + 10);
+					EXPECT_EQ(255, rgb[centre + 2]);
+					EXPECT_GT(rgb[centre - 2], rgb[centre - 3]);
+					EXPECT_EQ(rgb[centre - 8], rgb[centre - 9]);
+				}
+				else
+				{
+					// Every target is beyond range. The observer must not be pinned to an edge.
+					for (size_t i = 0; i < rgb.size(); i += 3)
+					{
+						EXPECT_EQ(rgb[i], rgb[i + 1]);
+						EXPECT_EQ(rgb[i], rgb[i + 2]);
+					}
+				}
+				if (reference.empty())
+					reference = rgb;
+				else
+					EXPECT_EQ(reference, rgb);
+			}
+		}
+	}
+#endif
 
 	TEST_F(PolarTiles, CheckedReadsAgreeAcrossColdWarmAndEvictingCaches)
 	{

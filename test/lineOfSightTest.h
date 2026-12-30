@@ -262,6 +262,28 @@ inline namespace coordinates
 		}
 	}
 
+	TEST(LineOfSightTerrain, constantSpacingFindsANarrowRidgeBetweenCoarseSamples)
+	{
+		struct Ridge
+		{
+			static meters<> orthometricHeight(degrees<>, degrees<> longitude)
+			{
+				// Along the equator this spans 250.47 to 261.60 m, between the 200 and 300 m posts.
+				return longitude >= 0.00225_deg && longitude <= 0.00235_deg ? 120_m : 0_m;
+			}
+		};
+		using Datum = datums::WGS84_G1674;
+		LineOfSightOptions opt;
+		opt.useEarthCurvature  = false;
+		opt.initialBracketStep = 10_m;
+		opt.bracketGrowth      = 1;
+		const LineOfSight<Datum, Ridge> los(PositionGeodetic<Datum>(0_deg, 0_deg, 100_m), opt);
+		EXPECT_FALSE(los.terrainIntersection(90_deg, 0_deg, 250_m));
+		const auto hit = los.terrainIntersection(90_deg, 0_deg, 400_m);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->range.raw(), 6378137.0 * radians<>(0.00225_deg).raw(), 1e-5);
+	}
+
 	TEST(LineOfSightTerrain, stopsSamplingAtCallerOrTargetRange)
 	{
 		struct NearTerrain

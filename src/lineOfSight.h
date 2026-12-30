@@ -101,7 +101,7 @@ inline namespace coordinates
 		/// Initial step used to bracket a terrain intersection along the ray.
 		meters<double> initialBracketStep = meters{100.0};
 
-		/// Growth factor for bracketing steps (must be > 1).
+		/// Growth factor for bracketing steps. Set to 1 to keep the spacing from expanding past narrow ridges.
 		double bracketGrowth = 1.35;
 
 		/// Number of binary-refinement iterations once a bracket is found.
@@ -493,19 +493,20 @@ inline namespace coordinates
 		 *
 		 * This uses a single terrain-intersection test per pixel (no range-bin stepping).
 		 *
-		 * @param[in] tile       Tile to render
-		 * @param[in] resolution Pixel angular resolution (use tile->metadata().latitudeResolution() for native)
+		 * @param[in] tile       Keep the tile valid while reading its grid and hillshade.
+		 *                       Terrain queries can evict a borrowed tile after those reads.
+		 * @param[in] resolution Pixel angular resolution. Zero uses the native spacing on each axis.
 		 * @param[in] filename   Output filename (.ppm recommended)
 		 */
 		void saveViewshedOverlayPPM(const AbstractTile* tile, degrees<> resolution, const std::string& filename) const
 		{
 			if (tile == nullptr)
 				throw std::invalid_argument("LineOfSight::saveViewshedOverlayPPM: tile is null");
-			if (resolution == 0_deg)
-				resolution = tile->metadata().latitudeResolution();
 			if (!(m_opt.overlayTint >= 0.0 && m_opt.overlayTint <= 1.0))
 				throw std::invalid_argument("LineOfSight::saveViewshedOverlayPPM: overlayTint must be in [0,1]");
 
+			// Finish reading the base tile before visibility queries can change the cache.
+			const algorithmDetail::TerrainGrid grid(tile->metadata(), resolution);
 			const auto shade = coordinates::topography::hillshade(tile, resolution);
 			if (shade.empty() || shade.front().empty())
 				throw std::runtime_error("LineOfSight::saveViewshedOverlayPPM: hillshade returned empty image");
@@ -513,19 +514,15 @@ inline namespace coordinates
 			const std::size_t height = shade.size();
 			const std::size_t width  = shade.front().size();
 
-			// Precompute per-row latitude; lon changes per column.
-			const auto latNE = tile->metadata().northeastLatitude();
-			const auto lonSW = tile->metadata().southwestLongitude();
-
 			std::vector<std::uint8_t> rgb;
 			rgb.resize(width * height * 3);
 
-			auto rowTask = [this, resolution, width, latNE, lonSW, &shade, &rgb](std::size_t row)
+			auto rowTask = [this, width, &grid, &shade, &rgb](std::size_t row)
 			{
-				const degrees<> lat = latNE - resolution * static_cast<int>(row);
+				const auto lat = grid.latitude(static_cast<int>(row));
 				for (std::size_t col = 0; col < width; ++col)
 				{
-					const degrees<> lon = lonSW + resolution * static_cast<int>(col);
+					const auto lon = grid.longitude(static_cast<int>(col));
 					auto gnd = groundAt_(lat, lon);
 					if (gnd)
 						gnd = terrainDetail::convertHeight<GroundReference, Vertical>(lat, lon, *gnd);
@@ -564,46 +561,21 @@ inline namespace coordinates
 			// Visibility work varies by row. Distribute chunks dynamically.
 			algorithmDetail::parallelRows(height, rowTask, 1, m_opt.threadCount);
 
-			// Mark the observer location for visual sanity: solid blue crosshair.
+			// Mark the nearest post in blue only when the observer lies on this tile.
+			const auto lat = m_observerGeodetic.latitude().template to<degrees<>>();
+			auto lon = m_observerGeodetic.longitude().template to<degrees<>>();
+			if (lon == 180_deg && grid.west == -180_deg)
+				lon = -180_deg;
+			else if (lon == -180_deg && grid.east == 180_deg)
+				lon = 180_deg;
+			if (lat >= grid.south && lat <= grid.north && lon >= grid.west && lon <= grid.east)
 			{
-				const auto obsLat = m_observerGeodetic.latitude().template to<degrees<>>();
-				const auto obsLon = m_observerGeodetic.longitude().template to<degrees<>>();
-
-				// Compute nearest pixel index in the rendered grid.
-				const auto dRow = static_cast<long long>(std::llround(((latNE - obsLat) / resolution).template to<double>()));
-				const auto dCol = static_cast<long long>(std::llround(((obsLon - lonSW) / resolution).template to<double>()));
-
-				const auto clampLL = [](long long v, long long lo, long long hi) -> long long
-				{
-					return (v < lo) ? lo : (v > hi) ? hi : v;
-				};
-
-				const long long row0 = clampLL(dRow, 0, static_cast<long long>(height) - 1);
-				const long long col0 = clampLL(dCol, 0, static_cast<long long>(width) - 1);
-
-				// 5-pixel cross centered at (row0,col0)
-				for (long long dr = 0; dr <= 0; ++dr)
-				{
-					const long long rr = row0 + dr;
-					if (rr < 0 || rr >= static_cast<long long>(height))
-						continue;
-
-					const std::size_t idx = (static_cast<std::size_t>(rr) * width + static_cast<std::size_t>(col0)) * 3;
-					rgb[idx + 0]          = 0;
-					rgb[idx + 1]          = 0;
-					rgb[idx + 2]          = 255;
-				}
-				for (long long dc = 0; dc <= 0; ++dc)
-				{
-					const long long cc = col0 + dc;
-					if (cc < 0 || cc >= static_cast<long long>(width))
-						continue;
-
-					const std::size_t idx = (static_cast<std::size_t>(row0) * width + static_cast<std::size_t>(cc)) * 3;
-					rgb[idx + 0]          = 0;
-					rgb[idx + 1]          = 0;
-					rgb[idx + 2]          = 255;
-				}
+				const auto row = static_cast<std::size_t>(std::llround(((grid.north - lat) / grid.dy).value()));
+				const auto col = static_cast<std::size_t>(std::llround(((lon - grid.west) / grid.dx).value()));
+				const auto idx = (std::min(row, height - 1) * width + std::min(col, width - 1)) * 3;
+				rgb[idx]     = 0;
+				rgb[idx + 1] = 0;
+				rgb[idx + 2] = 255;
 			}
 
 			writePPM_(filename, width, height, rgb);
