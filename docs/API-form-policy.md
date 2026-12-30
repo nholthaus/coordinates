@@ -36,8 +36,8 @@ consumes it internally:
 4. DRY: after the `Coordinate<Frame,Tuple>` collapse these members live once in one template body. Until
    then they follow the house style (thin per-class forwarders, as `toEllipsoidHeight()` already does).
 
-**Status:** frame converting-ctors exist; height members exist; latitude is currently a free function
-(`convertLatitude<>`) with no position member yet. `to<TargetFrame>()` as a member does not exist yet.
+[Current members](../src/axisAccessors.h) include height and latitude conversions on a position.
+Use the converting constructor for a new frame. A generic position `to<TargetFrame>()` remains a proposal.
 
 ---
 
@@ -66,9 +66,9 @@ point class would never use `to` for a range). The natural, discoverable form is
 5. DRY: like Plan A, these members are thin forwarders. They collapse to one body under
    `Coordinate<Frame,Tuple>`; until then they match the existing per-class forwarder style.
 
-**Status:** `distance()` (Euclidean) exists on every position; `distanceTo()` (Geodesic) +
-`initialBearingTo`/`finalBearingTo` on `PositionGeodetic`; **`slantRangeTo` does NOT exist** — it is the gap.
-`range()` on AER is a *stored* value (group-a accessor), not a two-point measurement.
+[Geodetic accessors](../src/axisAccessors.h) now include `slantRangeTo`, `geodesicDistanceTo` and
+`bearingTo`. The first returns a straight-line length and the second a surface distance.
+`range()` on AER reads a stored value.
 
 ---
 

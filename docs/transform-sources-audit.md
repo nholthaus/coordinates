@@ -1,5 +1,7 @@
 # Datum-Transform Sources Audit (Helmert 7-/14-parameter)
 
+The [completed comparisons](oracle-worklist.md) supersede the pending labels in the original investigation below.
+
 **Scope:** verify the datum-transform constants in `src/horizontalDatum.h` against primary
 authoritative sources, and identify authoritative *new* transforms the library should adopt.
 
@@ -287,6 +289,6 @@ reproduces every oracle point to **sub-mm**:
 
 These are embedded as truth-data tests in `test/positionECEFTest.h`. **ETRF2014 is no longer
 oracle-PENDING** — it is now confirmed on both axes of the iron rule. GDA2020 static (GDA94→GDA2020,
-EPSG:8048) oracle output recorded in `docs/oracle-worklist.md` for if/when that static tie is added.
+EPSG:8048) still needs its own independent result before adding that direct tie. See the [validation record](oracle-worklist.md).
 
 *This document is a research + validation record; the code changes it justifies live in their own commit.*
