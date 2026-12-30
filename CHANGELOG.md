@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Modernization on `units` 3.6.1: a reusable rotation-math library, plus latent
-numeric and packaging fixes, CI hardening, and licensing/documentation.
+## [2.0.0]
+
+Coordinates now requires C++23, CMake 3.28 and units 3.6.1. Rebuild callers
+and libraries together. See the [upgrade guide](README.md#upgrading-to-200)
+and the [installed consumer](test/consumer/main.cpp).
 
 ### Added
 
@@ -175,7 +178,12 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
   a frame's `base_frame_type`, so one algorithm serves any single-parent node graph. The frame graph is
   unchanged (it uses the default `frame_parent` accessor); the generalization is the foundation for routing
   conversions between same-dimension kinds through their own parent graph.
-- Bumped the project version to 1.2.0.
+- CMake packages use version 2.0.0. Request `find_package(coordinates 2 CONFIG REQUIRED)`.
+- Geodetic and AER constructors and setters accept matching named quantities
+  directly. Swapping latitude and longitude or using a range for altitude
+  fails at compile time. Plain units and raw tuple storage remain available.
+  Use `auto` for pointers to the six named setters. Custom positions with
+  more than three components should pass the complete tuple.
 - Position accessors now return tagged geodesy kinds instead of bare `units` quantities:
   `latitude()`/`longitude()` → `angles::Latitude`/`Longitude`, `azimuth()`/`elevation()` →
   `angles::Azimuth`/`Elevation`, the geodesic bearing accessors → `angles::Azimuth`, `range()` and
@@ -197,6 +205,14 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
   that verifies `find_package(coordinates)` resolves against the installed package.
 
 ### Fixed
+
+- Station fitting and interpolation use the unit-aware hypotenuse operation.
+  This keeps the error and its threshold in matching units and avoids a
+  compiler crash in GCC 14.2 when building the station example.
+
+- At native resolution, viewsheds now use each axis's own spacing. Visibility
+  and shading sample the same grid. An off-tile observer no longer acquires
+  a marker at the image edge.
 
 - Curved terrain sightlines use the geoid height at each sample. Disabling
   early exit still checks for obstruction by the ellipsoid. Vertical rays
@@ -254,6 +270,7 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 - Initial tagged release.
 
-[Unreleased]: https://github.com/nholthaus/coordinates/compare/1.1.0...HEAD
+[Unreleased]: https://github.com/nholthaus/coordinates/compare/2.0.0...HEAD
+[2.0.0]: https://github.com/nholthaus/coordinates/compare/1.1.0...2.0.0
 [1.1.0]: https://github.com/nholthaus/coordinates/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/nholthaus/coordinates/releases/tag/1.0.0

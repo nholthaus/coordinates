@@ -1,7 +1,7 @@
-# Coordinates integration roadmap
+# Coordinates roadmap
 
 [Pull request #6](https://github.com/nholthaus/coordinates/pull/6) brings C++23 and units 3.6.1 to `main` through `integration/2.0.0`.
-This page tracks the code on that branch. For the original phases and design rationale see the
+This page tracks the scope of 2.0.0. For the original phases and design rationale see the
 [archived plan](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/ROADMAP-modernization.md).
 The [changelog](../CHANGELOG.md) records changes for consumers.
 
@@ -11,7 +11,7 @@ The [changelog](../CHANGELOG.md) records changes for consumers.
 - [Rotation](../lib/rotation.h), [fixed mounts](../src/bodyFrame.h), [poses](../src/pose.h) and [entities](../src/entity.h) cover fixed and moving assemblies. The rotation and body tests include constant-evaluation checks.
 - [Station motion](../src/stationMotion.h), [prediction](../src/motionPrediction.h) and [survey reconciliation](../src/reconciliation.h) use explicit dates and supplied data. [Quadratic grids](../src/shiftGrid.h) reject extrapolation.
 - [Terrain](../src/terrain.h) supports selected sources. The checked path distinguishes missing coverage from measured zero. [Visibility](../src/lineOfSight.h) samples through the range limit. [Maps](maps.md) combine projected data, terrain and overlays. The [globe](globe.md) draws geographic layers and timed tracks on an ellipsoid.
-- [CI](../.github/workflows/ci.yaml) exercises MSVC, Clang, GCC, sanitizers, Eigen, disabled data features and an installed consumer. [Current runs](https://github.com/nholthaus/coordinates/actions/workflows/ci.yaml?query=branch%3Aintegration%2F2.0.0) show results by revision.
+- [CI](../.github/workflows/ci.yaml) exercises MSVC, Clang, GCC, sanitizers, Eigen, disabled data features and an installed consumer. [Current runs](https://github.com/nholthaus/coordinates/actions/workflows/ci.yaml) show results by revision.
 
 ## Requests
 
@@ -32,8 +32,21 @@ Each issue owns its acceptance criteria. Check an item when the public operation
 
 ## Work spanning multiple issues
 
-- **Survey reconciliation.** Compare historical and modern positions at known epochs. Check independent control revisions, shared observations and already adjusted exports. Expose missing model coverage. A default motion model needs evidence across unseen sites and multiyear intervals.
-- **Elevation data.** [GeoTIFF and Copernicus DEM](geotiff.md) are available for a single local grid. Check a second regional product before generalizing the reference rules. Interpolation across file boundaries and EGM2008 height conversion remain open.
-- **Correctness.** [Relative queries](../README.md#motion-and-routes) preserve the observation date and separate observer coordinates from Earth-fixed positions. The caller still distinguishes two observers of the same type. Check `usedSphericalFallback()` when a route needs an ellipsoid solution. Verify sampling limits and borrowed tile lifetimes. [Camera](../src/camera.h) tests cover axis direction and lines crossing the image with both endpoints outside.
-- **Type and build checks.** CI compiles each public header independently in the Clang Release configuration. For a local check, configure with `-DCMAKE_VERIFY_INTERFACE_HEADER_SETS=ON` and build `--target coordinates_verify_interface_header_sets`. Finish the [internal quantity review](ROADMAP-strong-typed-kinds.md), remaining trait cleanup and compile-time proofs for algebraic conversion paths. Distinguish runtime lookup tables from operations that can fold at compile time.
-- **Release review.** Check the [datum validation record](oracle-worklist.md), install consumers with and without optional data, and verify migration examples. Resolve the package version in [CMake](../CMakeLists.txt) before tagging a release. The integration branch name does not set the package version.
+### Coordinates 2.0.0
+
+The [release checklist](https://github.com/nholthaus/coordinates/issues/32) covers a C++23 application installing Coordinates, converting positions, using terrain when available and comparing dated observations with a supplied model. The tests exercise the ten requests above and the seven [geodesy and camera fixes](https://github.com/nholthaus/coordinates/compare/9edfc6f...cd50399).
+
+- [#24 Named components](https://github.com/nholthaus/coordinates/issues/24). Geodetic and AER positions accept matching getters directly. Swapped named angles fail at compile time. Bare degrees and raw tuples leave the order to the caller.
+- [#25 Visibility](https://github.com/nholthaus/coordinates/issues/25). Viewshed sampling follows the shaded grid even on rectangular tiles. Tests cover serial and parallel cache eviction. Sampling can miss narrow features. Keep a borrowed tile valid while reading its grid and shade.
+- [#26 Survey reconciliation](https://github.com/nholthaus/coordinates/issues/26). Tests separate base corrections, common errors, epoch changes and missing model coverage. Confirm which adjustments a receiver already applied.
+- [#32 Installation and verification](https://github.com/nholthaus/coordinates/issues/32). Check [datum references](oracle-worklist.md), individual headers and the [installed application](../test/consumer) with data options on and off.
+
+Check `usedSphericalFallback()` when a route requires an ellipsoidal solution. For relative queries the caller still distinguishes two observers of the same type.
+
+### Follow-up work
+
+- [#27 Internal quantity checks](https://github.com/nholthaus/coordinates/issues/27) covers frame traits, tuple compatibility, local shortcuts and compile-time proofs for algebraic conversions. Lookup tables need runtime tests.
+- [#28 Multi-file interpolation](https://github.com/nholthaus/coordinates/issues/28), [#29 EGM2008 height conversion](https://github.com/nholthaus/coordinates/issues/29) and [#30 a second regional product](https://github.com/nholthaus/coordinates/issues/30) extend the [single-grid reader](geotiff.md). Native EGM2008 samples are available now. Conversion requiring a missing model returns an error.
+- [#31 Motion validation](https://github.com/nholthaus/coordinates/issues/31) compares multiyear predictions at unseen stations before choosing a default.
+
+For a local header check, configure with `-DCMAKE_VERIFY_INTERFACE_HEADER_SETS=ON` and build the `coordinates_verify_interface_header_sets` target.

@@ -31,15 +31,16 @@ Optional Digital Terrain Elevation Data (DTED) support enables terrain-aware ele
 
 ```cpp
 const LLA observer(42_deg, -71_deg, 23_m);
-const LLA target(42.01_deg, -71_deg, 150_m);
+const LLA target(observer.latitude(), observer.longitude(), 150_m);
 const ECEF ecef = target;
 const ENU enu(target, observer);
 
-// This will not compile: the frames are physically incompatible.
-auto d = ecef - enu;
+// Swapping the two named angles is a compile-time error.
+// const LLA invalid(observer.longitude(), observer.latitude(), 150_m);
 ```
 
-With raw doubles, this would compile and silently produce meaningless results.
+Ordinary degree literals work in either slot. The named angles let the compiler
+distinguish latitude from longitude even though both use degrees.
 
 ---
 
@@ -55,7 +56,7 @@ If `units` is not found on the system, CMake will fetch and build `units` 3.6.1 
 ### Example: Dependency Resolution
 
 ```cmake
-find_package(coordinates CONFIG REQUIRED)
+find_package(coordinates 2 CONFIG REQUIRED)
 
 target_link_libraries(my_target
     PRIVATE coordinates::coordinates
@@ -68,16 +69,19 @@ The `units` dependency is propagated transitively.
 
 ## How to Build
 
-Coordinates uses a standard out-of-source CMake workflow and supports common generators (Ninja, Makefiles, MSVC).
+Install CMake 3.28 or newer, Git and a C++23 compiler. Run the following commands
+from the repository root. The first configuration downloads missing dependencies.
+On Windows, use a Visual Studio developer shell.
 
 ### Example: Building Coordinates (Default Configuration)
 
 ```bash
-cmake -S . -B build
-cmake --build build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-By default, all optional components (DTED and geoid support) are enabled.
+DTED and geoid support are on by default. GeoTIFF and geographic file readers are optional.
 
 ---
 
@@ -87,7 +91,8 @@ The library provides feature toggles to minimize compile time, binary size, and 
 
 | Option | Description |
 |------|-------------|
-| `BUILD_TESTING` | Enable unit tests |
+| `COORDINATES_BUILD_TESTS` | Build the test suite |
+| `COORDINATES_BUILD_EXAMPLES` | Build example programs |
 | `COORDINATES_ENABLE_DTED` | Enable DTED terrain support |
 | `COORDINATES_ENABLE_GEOTIFF` | Read [local elevation grids](docs/geotiff.md) with GDAL 3.6 or newer (off by default) |
 | `COORDINATES_ENABLE_GEOIDS` | Enable geoid models |
@@ -100,7 +105,8 @@ Disabling options may speed up compile time in applications that don't use the f
 ### Example: Disabling Optional Components
 
 ```bash
-cmake -S . -B build   -DCOORDINATES_ENABLE_DTED=OFF   -DCOORDINATES_ENABLE_GEOIDS=OFF
+cmake -S . -B build-core -DCOORDINATES_BUILD_TESTS=OFF -DCOORDINATES_ENABLE_DTED=OFF -DCOORDINATES_ENABLE_GEOIDS=OFF
+cmake --build build-core --config Release
 ```
 
 This configuration is appropriate for purely geometric or space-based applications.
@@ -112,11 +118,13 @@ This configuration is appropriate for purely geometric or space-based applicatio
 ### Example: Installing Coordinates (Default Case)
 
 ```bash
-cmake --build build
-cmake --install build
+cmake --install build --config Release --prefix stage
 ```
 
-Headers, libraries, and CMake package files are installed into the system default prefix.
+This installs headers, libraries and CMake package files under `stage`. Pass the
+absolute path to that directory as `-DCMAKE_PREFIX_PATH=...` when configuring
+your application. If you supplied an existing units installation, keep it on
+the package search path too.
 
 ---
 
@@ -125,13 +133,22 @@ Headers, libraries, and CMake package files are installed into the system defaul
 ### Example: Typical Integration
 
 ```cmake
-find_package(coordinates CONFIG REQUIRED)
+find_package(coordinates 2 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE coordinates::coordinates)
 ```
 
 No additional include paths or compile flags are required.
+
+### Upgrading to 2.0.0
+
+Rebuild your application and libraries together. The [installed example](test/consumer/main.cpp)
+exercises [vector migration](docs/vectors.md), implicit frame conversion and station motion.
+Use `station.displacement(v, epoch)` for the change, `station.propagated(v, epoch)` for
+a copy and `station.propagate(v, epoch)` to update the station. Check any calls that
+previously discarded the return value. See the [changelog](CHANGELOG.md) for changes
+to height references, named quantities and observer-relative geometry.
 
 ---
 
@@ -1000,6 +1017,11 @@ position still tied to the original base coordinates. A network solution or a
 calibrated job needs its own documented adjustment. No operation infers which
 corrections a receiver or an earlier surveyor already applied.
 
+If the export history is uncertain, keep both interpretations and seek independent
+control before choosing one. Two observations can agree with one another even when
+the same base error moved both. The [reconciliation tests](test/reconciliationTest.h)
+show how applying the same revision twice changes the signed residual.
+
 ---
 
 # Rotations
@@ -1503,6 +1525,10 @@ report terrain errors with `TerrainException`. Existing static models can
 continue to throw their own exceptions. A viewshed leaves unresolved pixels
 gray when the base hillshade is available. The search checks samples along a
 path. It can miss narrow gaps or obstructions between them.
+
+For `saveViewshedOverlayPPM`, pass `0_deg` to use the tile's own spacing on each
+axis. High-latitude DTED tiles can have fewer columns than rows. The blue marker
+appears only when the observer lies on the tile.
 
 ### What blocked the view?
 

@@ -2,9 +2,9 @@
 
 [Integration roadmap](ROADMAP-modernization.md) · [Original design](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/ROADMAP-strong-typed-kinds.md)
 
-**Named accessors distinguish quantities that share a dimension.** The remaining
-work is to preserve those distinctions when values enter a coordinate and move
-through the frame graph. See the [position design](ROADMAP-coordinate-collapse.md)
+**Named components distinguish quantities that share a dimension.** In 2.0.0
+the geodetic and AER constructors, getters and setters use the same
+[axis definitions](../src/frameAxes.h). See the [position design](ROADMAP-coordinate-collapse.md)
 for the shared implementation.
 
 ## A. Public quantities
@@ -35,18 +35,24 @@ alone cannot recover the endpoints. For two geodetic positions use
 
 ## C. Remaining type checks
 
+[Issue #24](https://github.com/nholthaus/coordinates/issues/24) covers the public
+calls. The [coordinate tests](../test/coordinateTest.h) build positions directly
+from named components and mix them with ordinary literals. In
+`LLA(site.latitude(), site.longitude(), 100_ft)` the angles carry their meanings
+into the constructor. Swapping those angles is a compile-time error. Passing
+two untagged degree literals leaves their order to the caller.
+
 [Position aliases](../src/coordinates_fwd.h) still store ordinary units.
 Geodetic and AER positions with the default units both expose a tuple of two angles
 and a length. The [named getters](../src/axisAccessors.h) restore different tags.
 The tuple alone cannot tell a latitude from an azimuth or a height from a range.
 
-1. Check the complete constructor and setter calls. Accept ordinary literals and
-   matching kinds. Reject explicitly swapped latitude and longitude, azimuth in
-   a latitude slot, and a slant range passed as an altitude.
-2. Carry the distinction through [frame conversion](../src/frameOfReference.h)
+[Issue #27](https://github.com/nholthaus/coordinates/issues/27) tracks the internal work.
+
+1. Carry the distinction through [frame conversion](../src/frameOfReference.h)
    and [local shortcuts](../src/frameAxes.h). Compare the direct and general paths
    at the same anchor. Check distinct origins and preserve explicit zero anchors.
-3. Before changing public tuple types, test `point()`, `setPoint()`, structured
+2. Before changing public tuple types, test `point()`, `setPoint()`, structured
    bindings and custom storage units. Preserve documented calls or provide a
    migration example. Check the effect on Cartesian rotation and body frames
    before introducing additional component tags.

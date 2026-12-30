@@ -4,6 +4,7 @@ Use the position’s frame for the new vector. Construct it directly from a lega
 
 ```cpp
 #include <coordinates.h>
+using namespace coordinates;
 using namespace units::literals;
 using EastNorthUp   = Vector<ENU::reference_frame>;
 using NorthEastDown = Vector<NED::reference_frame>;

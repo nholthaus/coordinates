@@ -255,24 +255,22 @@ jobs:
             -DCOORDINATES_ENABLE_DTED=OFF \
             -DCOORDINATES_ENABLE_GEOIDS=OFF
 
-      # This job proves the library itself compiles with the optional features off. The test suite
-      # is intentionally NOT built here: the tests exercise geoid/DTED functionality by design and
-      # reference those symbols unconditionally, so they cannot (and should not) link when those
-      # features are compiled out. BUILD_TESTING=OFF keeps the job scoped to the library.
       - name: Build and install library (features off)
         shell: bash
         run: |
           cmake --build build --parallel
           cmake --install build --prefix "$PWD/_install"
 
+      - name: Build and run the installed consumer
+        shell: bash
+        run: |
+          cmake -S test/consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build consumer-build --parallel
+          ./consumer-build/consumer
+
   # ---------------------------------------------------------------------------
   # Install-smoke consumer build.
-  #
-  # Installs `units` and `coordinates` into a shared prefix, then configures a
-  # tiny throwaway consumer project that does find_package(coordinates CONFIG
-  # REQUIRED), links coordinates::coordinates, and compiles a .cpp that includes
-  # the umbrella <coordinates.h>, converts an LLA to ECEF and checks a station
-  # displacement and the resulting observation date.
   #
   # units must be findable by the consumer too: coordinatesConfig.cmake calls
   # find_dependency(units 3.6.1 CONFIG). We install units into the same prefix
@@ -331,118 +329,10 @@ jobs:
         run: |
           cmake --install build --prefix "$PWD/_install"
 
-      - name: Generate throwaway consumer project
+      - name: Build and run the installed consumer
         shell: bash
         run: |
-          mkdir -p consumer
-          cat > consumer/CMakeLists.txt <<'EOF'
-          cmake_minimum_required(VERSION 3.28)
-          project(coordinates_consumer LANGUAGES CXX)
-
-          find_package(coordinates CONFIG REQUIRED)
-
-          add_executable(consumer main.cpp)
-          target_compile_features(consumer PRIVATE cxx_std_23)
-          target_link_libraries(consumer PRIVATE coordinates::coordinates)
-          EOF
-
-          cat > consumer/main.cpp <<'EOF'
-          #include <coordinates.h>
-          #include <egm96gravity.h>
-          #include <cmath>
-
-          int main()
-          {
-              // Instantiate an LLA and convert it to an ECEF. The implicit
-              // conversion constructor routes through coordinates::convert,
-              // exercising the installed umbrella header end to end.
-              coordinates::LLA  lla;
-              coordinates::ECEF ecef = lla;
-              (void) ecef;
-
-              using namespace coordinates;
-              using namespace units::literals;
-              // Explicit UT1, the same two-argument conversion as the installed example.
-              using Fixed = ECEFFrame<horizontalDatums::WGS84_G1674>;
-              using Inertial = ECIFrame<horizontalDatums::WGS84_G1674>;
-              constexpr EarthRotation at(6_hr);
-              constexpr CartesianTuple site(6378137_m, 0_m, 0_m);
-              constexpr auto inertial = convert<Fixed, Inertial>(site, at);
-              constexpr auto back = convert<Inertial, Fixed>(inertial, at);
-              static_assert(back.x() > 6378136.999999_m && back.x() < 6378137.000001_m);
-              static_assert(back.y() > -1e-6_m && back.y() < 1e-6_m);
-
-              constexpr Vector<Fixed> radius(6378137_m, 0_m, 0_m);
-              constexpr RelativeVelocity<Fixed> parked{};
-              constexpr auto moving = parked.relativeTo<Inertial>(radius);
-              constexpr auto orbit = moving.expressedIn<Inertial>(at);
-              if (orbit.speed() < 465_mps || orbit.speed() > 466_mps)
-                  return 1;
-
-              Entity<datums::WGS84_G1674> aircraft(ECEF(6378137_m, 0_m, 0_m));
-              const auto linear = 2_mps / 1_s;
-              const auto roll = 1_rad / 1_s / 1_s;
-              const auto change = aircraft.derivative({linear, {}, {}}, {roll, {}, {}});
-              const auto rate = aircraft.worldAngularRate();
-              if (change.angularAcceleration.x() != roll || !rate.isNull())
-                  return 1;
-
-              constexpr LLA start(42_deg, -71_deg, 0_m), end(42_deg, -70_deg, 0_m);
-              static_assert(start.normalGravity().value() > 9.8);
-              constexpr auto air = standardAtmosphere(heights::Geometric{0_m});
-              static_assert(air.pressure.value() == 101325);
-              constexpr ECEF origin(6378137_m, 0_m, 0_m);
-              constexpr ECEF offset = origin + Vector<Fixed>(0_m, 3_m, 4_m);
-              static_assert(offset.y() == 3_m && offset.z() == 4_m);
-              const NED local(end, start);
-              const ENU eastNorthUp = local;
-              const AER look = local;
-              if (eastNorthUp.east() != local.east() || look.range().raw() <= 0)
-                  return 1;
-              const LLA next = start.destination(90_deg, 1_km);
-              if (next.longitude() <= start.longitude())
-                  return 1;
-              const auto halfway = start.fractionAlongTrack(end, 0.5);
-              if (std::abs(halfway.longitude().value() + 70.5) > 1e-8)
-                  return 1;
-              const LLA fix(41.9_deg, -70.5_deg, 0_m);
-              const auto [along, across, foot] = fix.projectOntoTrack(start, end);
-              const auto bearing = start.bearingTo(end);
-              const LLA check = start.destination(bearing, along);
-              if (across.raw() <= 0 || check.distance(foot).raw() > 1e-5)
-                  return 1;
-
-              // At latitude and longitude zero, east is +Y and north is +Z.
-              PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
-              const auto year = units::time::julian_years<>(1.0);
-              const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
-              const auto movement = station.displacement(drift, 2022.0_yr);
-              const auto predicted = station.propagated(drift, 2022.0_yr);
-              if (station.date() != 2020.0_yr || movement.y() != predicted.y() || movement.z() != predicted.z())
-                  return 1;
-              station.propagate(drift, 2022.0_yr);
-              if (station.point() != predicted.point() || station.date() != predicted.date())
-                  return 1;
-              const bool correct = predicted.date() == 2022.0_yr
-                                && predicted.x() == 6378137_m
-                                && predicted.y() > 39.999999999_mm && predicted.y() < 40.000000001_mm
-                                && predicted.z() > -20.000000001_mm && predicted.z() < -19.999999999_mm;
-              return correct ? 0 : 1;
-          }
-          EOF
-
-      - name: Configure and build consumer
-        shell: bash
-        run: |
-          cmake -S consumer -B consumer/build \
-            -G "Ninja" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=gcc \
-            -DCMAKE_CXX_COMPILER=g++ \
-            -DCMAKE_PREFIX_PATH="$PWD/_install"
-          cmake --build consumer/build --parallel
-
-      - name: Run consumer
-        shell: bash
-        run: |
-          ./consumer/build/consumer
+          cmake -S test/consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build consumer-build --parallel
+          ./consumer-build/consumer
