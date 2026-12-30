@@ -2,6 +2,8 @@
 
 Use `projection.h` for point calculations, `map.h` for a drawing and `shoreline.h` for binary shorelines. These headers are individually opt-in. Link against `coordinates::coordinates` as usual.
 
+For a rotating ellipsoid with sunlight, terrain, local files and timed tracks, see [Drawing a globe](globe.md).
+
 ## Draw a coastline
 
 With the file readers enabled and a GeoJSON subset containing the mainland, Tasmania and nearby islands, the following program writes a scalable outline and a printable Letter sheet.

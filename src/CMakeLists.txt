@@ -47,6 +47,7 @@ set(PUBLIC_HEADERS
         heightKinds.h
         image.h
         map.h
+        globe.h
         geography.h
         projection.h
         worldprojections.h
@@ -107,6 +108,8 @@ target_sources(coordinates
 # Reusable rotation and map headers
 # ----------------------------
 set(LIB_HEADERS
+        "${CMAKE_SOURCE_DIR}/lib/geodesicdetail.h"
+        "${CMAKE_SOURCE_DIR}/lib/globeview.h"
         "${CMAKE_SOURCE_DIR}/lib/mapcanvas.h"
         "${CMAKE_SOURCE_DIR}/lib/mapprojection.h"
         "${CMAKE_SOURCE_DIR}/lib/viewport.h"
