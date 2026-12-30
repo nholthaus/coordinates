@@ -296,12 +296,9 @@ inline namespace coordinates
 
 	/**
 	 * @brief		Solves the inverse geodesic problem on an ellipsoid.
-	 * @details		Returns the surface distance and forward azimuths using Vincenty's inverse method.
-	 *				If the iterative solve fails to converge (near-antipodal cases), a spherical fallback
-	 *				is used (based on the ellipsoid semi-major axis). Check usedSphericalFallback() on the result.
-	 *
-	 *				This function is intended for navigation and simulation use-cases; for guaranteed
-	 *				convergence and nanometer-level accuracy on all pairs, consider a Karney-style method.
+	 * @details		Returns distance and forward bearings. Near antipodes on terrestrial ellipsoids
+	 *				the inverse solves for azimuth on the auxiliary sphere. Check usedSphericalFallback()
+	 *				for a spherical approximation if the ellipsoid solver cannot converge.
 	 * @tparam		Datum	Datum of the input points.
 	 * @tparam		EllipsoidType	Ellipsoid type (must satisfy the ellipsoid concept).
 	 * @param[in]	a	First geodetic point.
@@ -339,7 +336,7 @@ inline namespace coordinates
 		const double a_m = EllipsoidType::a().template to<double>();
 		const double b_m = EllipsoidType::b().template to<double>();
 
-		const auto solution = geodesicDetail::vincentyInverse(phi1, phi2, L, a_m, b_m, f);
+		const auto solution = geodesicDetail::inverse(phi1, phi2, L, a_m, b_m, f);
 		if (!solution.converged)
 		{
 			// Spherical fallback on radius a (semi-major axis).

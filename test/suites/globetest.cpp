@@ -90,7 +90,15 @@ namespace
 		EXPECT_DOUBLE_EQ(earth.solarTime(-180, 0), 0);
 		EXPECT_NEAR(earth.distance(0, 179, 0, -179), 222638.98158654713, 1e-5);
 		EXPECT_NEAR(earth.distance(0, 0, 90, 0), 10001965.729312724, 1e-4);
-		EXPECT_TRUE(std::isnan(earth.distance(0, 0, 0, 180)));
+		EXPECT_NEAR(earth.distance(0, 0, 0, 180), 20003931.45862545, 1e-4);
+		EXPECT_NEAR(earth.distance(0, 0, 0.5, -179.5), 19936288.57896531, 1e-4);
+		// Opposite latitudes can cancel in the longitude solve, including signed zero.
+		EXPECT_NEAR(earth.distance(-0., 0, 0, 179.5), 19980861.908890963, 1e-4);
+		EXPECT_NEAR(earth.distance(1e-10, 0, -1e-10, 179.39), 19969603.453405347, 1e-4);
+		EXPECT_NEAR(earth.distance(0, 0, 0, 179.39659408034547), 19970337.502150923, 1e-4);
+		EXPECT_NEAR(earth.distance(89.7, 0, -89.7, 179.999), 20003931.36632067, 1e-4);
+		const GlobeView clarke(0, 0, 6378206.4, 6356583.8);
+		EXPECT_NEAR(clarke.distance(0, 0, .5, 179.5), 19936205.79854965, 1e-4);
 		EXPECT_TRUE(std::isnan(earth.distance(91, 0, 0, -16)));
 		const GlobeView moon(0, 0, 1737400, 1737400);
 		EXPECT_NEAR(moon.distance(0, 0, 0, 180), 1737400 * std::numbers::pi, 1e-7);

@@ -79,13 +79,13 @@ inline namespace coordinates
 		}
 
 		/// Shortest ellipsoidal surface distance in metres. Returns NaN for invalid
-		/// input or if Vincenty's iteration fails near the antipode.
+		/// input or a failed inverse on unsupported ellipsoid shapes.
 		[[nodiscard]] double distance(double lat1, double lon1, double lat2, double lon2) const
 		{
 			constexpr double invalid = std::numeric_limits<double>::quiet_NaN();
 			if (!m_valid || !(std::abs(lat1) <= 90 && std::abs(lat2) <= 90) || !std::isfinite(lon1) || !std::isfinite(lon2))
 				return invalid;
-			const auto solution = geodesicDetail::vincentyInverse(lat1 * rad, lat2 * rad, std::remainder(lon2 - lon1, 360.0) * rad, m_a, m_b, 1 - m_ratio);
+			const auto solution = geodesicDetail::inverse(lat1 * rad, lat2 * rad, std::remainder(lon2 - lon1, 360.0) * rad, m_a, m_b, 1 - m_ratio);
 			return solution.converged ? solution.distance : invalid;
 		}
 

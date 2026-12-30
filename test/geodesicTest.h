@@ -109,28 +109,54 @@ inline namespace coordinates
 		EXPECT_UNITS_NEAR(177.48588888888887_deg, direct.finalBearing(), 1.0e-4_deg);
 	}
 
-	TEST_F(GeodesicTest, sphericalFallbackIsExplicit)
+	TEST_F(GeodesicTest, inverseThroughTheAntipodalRegion)
 	{
-		using G = PositionGeodetic<WGS84_G1674>;
 		static_assert(!GeodesicInverseResult().usedSphericalFallback());
 		static_assert(!GeodesicInverseResult(1_m, 90_deg, 90_deg).usedSphericalFallback());
+		using G = PositionGeodetic<WGS84_G1674>;
 		const G start(0_deg, 0_deg, 0_m);
 		const auto coincident = start.inverseTo(start);
 		EXPECT_FALSE(coincident.usedSphericalFallback());
 		EXPECT_EQ(coincident.distance().raw(), 0);
 
-		// GeographicLib 2.5 GeodSolve -i -p 10, WGS84. Both legs are long,
-		// but only the second exhausts the Vincenty inverse iteration.
-		const auto resolved = start.inverseTo(G(0_deg, 179_deg, 0_m));
-		EXPECT_FALSE(resolved.usedSphericalFallback());
-		EXPECT_NEAR(resolved.distance().raw(), 19926188.8519959711, 1e-4);
-		const auto approximate = start.inverseTo(G(0_deg, 179.9_deg, 0_m));
-		EXPECT_TRUE(approximate.usedSphericalFallback());
-		EXPECT_NEAR(approximate.distance().raw(), 20026376.393709913, 1e-4);
-		EXPECT_GT(approximate.distance().raw() - 20003008.4215094112, 23000);
-		EXPECT_TRUE(start.inverseTo(G(0_deg, 180_deg, 0_m)).usedSphericalFallback());
+		// GeographicLib, WGS84. The last two equatorial pairs have multiple shortest paths.
+		for (const auto& [longitude, metres] : {std::pair{179_deg, 19926188.85199597},
+		                                       std::pair{179.9_deg, 20003008.42150941},
+		                                       std::pair{180_deg, 20003931.45862545}})
+		{
+			const auto leg = start.inverseTo(G(0_deg, longitude, 0_m));
+			EXPECT_FALSE(leg.usedSphericalFallback());
+			EXPECT_NEAR(leg.distance().raw(), metres, 1e-4);
+		}
 	}
 
+	TEST_F(GeodesicTest, nearlyAntipodalForwardBearingsAndClosure)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		const G start(0_deg, 0_deg, 0_m);
+		const G end(0.5_deg, 179.5_deg, 0_m);
+		const auto leg = start.inverseTo(end);
+		// GeographicLib 2.1, WGS84. The spherical result misses the distance by 22.5 km.
+		ASSERT_FALSE(leg.usedSphericalFallback());
+		EXPECT_NEAR(leg.distance().raw(), 19936288.57896531, 1e-4);
+		EXPECT_NEAR(leg.initialBearing().raw(), 25.6718728683, 1e-8);
+		EXPECT_NEAR(leg.finalBearing().raw(), 154.3270854699, 1e-8);
+		EXPECT_EQ(start.geodesicDistanceTo(end), leg.distance());
+		EXPECT_EQ(start.bearingTo(end), leg.initialBearing());
+		EXPECT_EQ(start.finalBearingTo(end), leg.finalBearing());
+		const auto reverse = geodesicInverse(end, start);
+		EXPECT_NEAR(reverse.distance().raw(), leg.distance().raw(), 1e-6);
+		EXPECT_NEAR(reverse.initialBearing().raw(), 334.3270854699, 1e-8);
+		EXPECT_NEAR(reverse.finalBearing().raw(), 205.6718728683, 1e-8);
+		const G restored = start.destination(leg.initialBearing(), leg.distance());
+		EXPECT_NEAR(0, geodesicDistance(restored, end).raw(), 0.001);
+
+		// A custom body beyond the supported flattening can still require the flagged approximation.
+		using Flat = Ellipsoid<6378137.0_m, 2.0>;
+		const auto approximate = geodesicInverse<G, WGS84_G1674, Flat>(start, G(0_deg, 179.9_deg, 0_m));
+		EXPECT_TRUE(approximate.usedSphericalFallback());
+		EXPECT_NEAR(approximate.distance().raw(), 20026376.393709913, 1e-4);
+	}
 	TEST_F(GeodesicTest, directPreservesZeroDistanceAndEvaluatesAFullCircuit)
 	{
 		using G = PositionGeodetic<WGS84_G1674>;
@@ -176,12 +202,12 @@ inline namespace coordinates
 	TEST_F(GeodesicTest, antipodalDistanceIsFinite)
 	{
 		using G = PositionGeodetic<WGS84_G1674>;
-		// On a sphere the bearing is ambiguous at exact antipodes. Only check distance.
+		// Multiple shortest paths can have the same distance.
 		for (const auto lat : {0_deg, 64_deg, 73.6_deg, 87.5_deg, 88.2_deg})
 		{
 			const auto distance = geodesicDistance(G(lat, 0_deg, 0_m), G(-lat, 180_deg, 0_m));
 			EXPECT_TRUE(std::isfinite(distance.raw()));
-			EXPECT_UNITS_GT(distance, 19000_km);
+			EXPECT_NEAR(distance.raw(), 20003931.45862545, 1e-4);
 		}
 	}
 
