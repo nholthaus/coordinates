@@ -38,6 +38,26 @@ The first drawing sets the extent. Subsequent layers are clipped to it. Use `map
 
 Use `map.draw(track)` for an ordered range of geodetic points, including a coastline stored as an open polyline. Use `outline` for closed rings. Both operations stroke geometry. They preserve holes as boundaries, without filling polygons. Successive vertices follow the short longitude interval with linear latitude interpolation and adaptive subdivision. Insert intermediate vertices to specify the long way around or to describe a particular route. The renderer cuts paths at the view seam and refines visible portions at the horizon. Subdegree visible slivers between invisible samples may be missed. Set finite bounds for views with an unbounded horizon.
 
+## Draw a flight over a terrain tile
+
+With a loaded `DTEDTile tile`, create the background once. Keep it alive while working with the frames. Include `<mapcanvas.h>` alongside `<coordinates.h>`.
+
+```cpp
+const HillshadeCanvas terrain(&tile);
+MapCanvas frame(terrain);
+frame.drawTrack(flightPath, Color::Red);
+frame.marker(destination, 3, Color{0, 220, 255});
+frame.drawRay(aircraft, destination, Color{255, 240, 0});
+frame.drawAircraft(aircraft, 45.0_deg, -10.0_deg, Color{255, 255, 255});
+frame.writePpm("flight.ppm");
+```
+
+`flightPath` is a range of geodetic points. The aircraft and destination must already be expressed in the tile's geographic reference. Altitudes have no effect on this drawing. Use latitude within ±90° and longitude within ±180°. Tracks and rays connect points with straight segments on the raster and follow the short longitude interval at the date line. A ray here is a drawn segment. Compute the physical intersection separately.
+
+`plot(point, color)` changes one pixel. Marker radii are in pixels. The aircraft symbol points clockwise from north with a dot at its nose. Its wing rotates by the signed bank angle, clockwise for a positive bank. This indicates attitude symbolically. The example in `sensorTerrainHit.cpp` uses a custom planform to show a particular mount location.
+
+Each frame owns its image. Copy a frame to preserve a track while adding temporary overlays, or start another frame from the unmarked background. Use `frame.image().rgb()` to read the row-major RGB bytes. The header also accepts a north-up geographic background providing `blank()` and `project(latitude, longitude)`. A background's `writePpm(image, path)` is needed only for file output.
+
 ## Locate a pixel
 
 `map.viewport(width, height)` captures the current projection and bounds. Use the same dimensions as `map.image` to pick a location or align an overlay. A viewport also works without a map or a renderer.

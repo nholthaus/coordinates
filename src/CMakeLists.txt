@@ -103,6 +103,7 @@ target_sources(coordinates
 # Reusable rotation and map headers
 # ----------------------------
 set(LIB_HEADERS
+        "${CMAKE_SOURCE_DIR}/lib/mapcanvas.h"
         "${CMAKE_SOURCE_DIR}/lib/mapprojection.h"
         "${CMAKE_SOURCE_DIR}/lib/viewport.h"
         "${CMAKE_SOURCE_DIR}/lib/rotationDetail.h"
