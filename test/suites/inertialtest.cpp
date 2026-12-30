@@ -84,6 +84,18 @@ namespace
 		EXPECT_NEAR(expressedIn<Fixed>(orbit, at).value.components().y().raw(), 465.10108489755, 1e-10);
 	}
 
+	TEST(Inertial, changeOfObserverRequiresOneObservationDate)
+	{
+		Vector<Fixed> site(6378137_m, 0_m, 0_m);
+		site.setFrameData(FrameData(2024.5_yr));
+		RelativeVelocity<Fixed> parked{};
+		EXPECT_THROW((void)relativeTo<Inertial>(parked, site), std::invalid_argument);
+		parked.value.setFrameData(site.frameData());
+		const auto moving = relativeTo<Inertial>(parked, site);
+		EXPECT_EQ(moving.value.date(), site.date());
+		EXPECT_EQ(expressedIn<Inertial>(moving, EarthRotation(6_hr)).value.date(), site.date());
+	}
+
 	TEST(Inertial, reachesGeodeticThroughEarthFixed)
 	{
 		// At zero ERA, the prime meridian on the equator lies on both X axes.

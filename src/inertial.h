@@ -124,6 +124,8 @@ inline namespace coordinates
 	             (std::same_as<Axes, From> || std::same_as<Axes, To>) && units::Length<Unit>)
 	[[nodiscard]] constexpr RelativeVelocity<To, Axes> relativeTo(const RelativeVelocity<From, Axes>& v, const Vector<Axes, Unit>& radius)
 	{
+		if (v.value.date() != radius.date())
+			throw std::invalid_argument("Velocity and radius must have the same observation date");
 		using Datum = typename Axes::datum_type;
 		const AngularRateVector<Axes> spin(earth::angularVelocity<Datum>().components());
 		const auto carried = tangentialVelocity(spin, radius);
