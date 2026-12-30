@@ -147,6 +147,14 @@ target_sources(coordinates
 # ----------------------------
 set(_sources)
 
+if (COORDINATES_ENABLE_GEOTIFF)
+    list(APPEND _sources geotiffterrain.cpp)
+    target_sources(coordinates PUBLIC FILE_SET public_headers TYPE HEADERS
+            BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" FILES geotiffterrain.h)
+    target_compile_definitions(coordinates PUBLIC COORDINATES_ENABLE_GEOTIFF=1)
+    target_link_libraries(coordinates PRIVATE GDAL::GDAL)
+endif()
+
 option(COORDINATES_ENABLE_GEOGRAPHY "Read GeoJSON, KML and GPX files" OFF)
 if (COORDINATES_ENABLE_GEOGRAPHY)
     find_package(nlohmann_json CONFIG REQUIRED)

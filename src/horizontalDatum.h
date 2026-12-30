@@ -483,6 +483,11 @@ inline namespace coordinates
 		{
 		};
 
+		/// WGS84 realization used by Copernicus DEM. EPSG:7670 defines a zero tie to ITRF2000 at 2001.0.
+		struct WGS84_G1150 : HorizontalDatum<ITRF2000, WGS84, 0_m, 0_m, 0_m, 0_ppb, 0_mas, 0_mas, 0_mas, 2001_yr>
+		{
+		};
+
 		/**
 		 * @brief		WGS84 Horizontal Datum for realization G1674 (ITR2008)
 		 * @details		Source: https://confluence.qps.nl/pages/viewpage.action?pageId=29855173

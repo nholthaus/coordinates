@@ -36,6 +36,11 @@ target_link_libraries(coordTest PRIVATE
 
 coordinates_set_warnings(coordTest)
 
+if (COORDINATES_ENABLE_GEOTIFF)
+    # Write small deterministic fixtures through the same installed GDAL package.
+    target_link_libraries(coordTest PRIVATE GDAL::GDAL)
+endif()
+
 target_include_directories(coordTest PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
 )

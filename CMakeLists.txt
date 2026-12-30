@@ -72,6 +72,7 @@ function(coordinates_set_warnings target)
 endfunction()
 
 option(COORDINATES_ENABLE_DTED     "Enable DTED/topography support"     ON)
+option(COORDINATES_ENABLE_GEOTIFF  "Read local GeoTIFF elevation grids with GDAL" OFF)
 option(COORDINATES_ENABLE_GEOIDS   "Enable geoid/LUT support"           ON)
 
 # Terrain line-of-sight and viewshed utilities. The terrain flavors are backed by the topography model,
@@ -125,6 +126,13 @@ foreach(_units_target units::units units)
 		break()
 	endif()
 endforeach()
+
+if (COORDINATES_ENABLE_GEOTIFF)
+    find_package(GDAL 3.6 CONFIG QUIET)
+    if (NOT GDAL_FOUND)
+        find_package(GDAL 3.6 MODULE REQUIRED)
+    endif()
+endif()
 
 add_subdirectory(src)
 

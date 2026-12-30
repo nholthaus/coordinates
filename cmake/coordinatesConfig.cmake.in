@@ -3,6 +3,12 @@
 include(CMakeFindDependencyMacro)
 
 find_dependency(units 3.6.1 CONFIG)
+if (@COORDINATES_ENABLE_GEOTIFF@)
+    find_package(GDAL 3.6 CONFIG QUIET)
+    if (NOT GDAL_FOUND)
+        find_dependency(GDAL 3.6 MODULE)
+    endif()
+endif()
 if (@COORDINATES_ENABLE_GEOGRAPHY@)
     find_dependency(nlohmann_json CONFIG)
     find_dependency(tinyxml2 CONFIG)
