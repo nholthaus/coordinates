@@ -87,6 +87,7 @@ The library provides feature toggles to minimize compile time, binary size, and 
 |------|-------------|
 | `BUILD_TESTING` | Enable unit tests |
 | `COORDINATES_ENABLE_DTED` | Enable DTED terrain support |
+| `COORDINATES_ENABLE_GEOTIFF` | Read [local elevation grids](docs/geotiff.md) with GDAL 3.6 or newer (off by default) |
 | `COORDINATES_ENABLE_GEOIDS` | Enable geoid models |
 | `COORDINATES_ENABLE_EGM96` | Enable EGM96 geoid |
 | `COORDINATES_ENABLE_GEOID12A` | Enable GEOID12A |
@@ -754,7 +755,10 @@ const auto speed = orbit.value.magnitude();
 
 `RelativeVelocity<Observer, Axes>` stores one velocity vector. The axes
 default to the observer's. Supply the geocentric displacement at the same
-instant and in the same axes as the velocity. The two operations above
+instant and in the same axes as the velocity. For dated inputs, set both
+observation dates together, e.g. `parked.value.setFrameData(radius.frameData())`
+on a mutable `parked`. Different dates raise `std::invalid_argument`.
+The two operations above
 support the spin-only Earth model. For ordinary changes between Earth-fixed
 and tangent axes, use the existing `VelocityVector` conversions. Supply
 `transportRate` with a geodetic position and velocity in its local NED
@@ -1348,6 +1352,17 @@ the source runs. A provider can also identify `Ocean`, `WrongReference` or
 
 ## Supply another source
 
+For a local Copernicus DEM surface tile, enable the [GeoTIFF reader](docs/geotiff.md).
+
+```cpp
+#include <geotiffterrain.h>
+const Terrain terrain{CopernicusDEM{"Copernicus_DSM_COG_30_S43_00_E147_00_DEM.tif"}};
+const auto surface = terrain.elevation(-42_deg, 147_deg);
+```
+
+The result retains its EGM2008 height reference. The surface can include trees and buildings.
+Each reader samples one file and reports positions outside its sample centres.
+
 Include `<terrain.h>` for the source interface. It works with DTED disabled.
 Implement one const `sample` function. Select the horizontal datum, the vertical
 reference and whether the data describes ground, a top surface or an unspecified
@@ -1463,6 +1478,7 @@ if (view->status == Visibility::BlockedByTerrain) {
 }
 
 const auto mask = sensor.terrainMask(terrain, 1_deg);
+const auto edge = sensor.terrainFootprint(terrain, 1_deg);
 ```
 
 An absent field of view makes the target query omnidirectional. Otherwise
@@ -1480,14 +1496,20 @@ and a checked `range`. A measured hit carries the straight-line distance
 to that point. A successful empty range means no sampled hit before the
 ellipsoid or configured range limit. An error identifies an incomplete ray.
 
-Both calls accept a trailing `LineOfSightOptions`. The default march
+`terrainFootprint` follows the same grid around the boundary, visiting each corner once.
+Each ray keeps its look angles. A failed `ray.hit` gives a terrain error, an empty
+`*ray.hit` indicates a miss, and `(**ray.hit).position` and `(**ray.hit).slantRange`
+locate a hit. Keep breaks in the outline where samples are missing or unresolved.
+
+All three calls accept a trailing `LineOfSightOptions`. The default march
 starts with 100 m steps, grows them by a factor of 1.35 up to 5 km and
 bisects the first sampled crossing up to 24 times. For finer terrain,
 choose an initial step smaller than the narrowest feature of interest
 and set `bracketGrowth = 1` to keep it fixed. DTED interpolates between
 posts with a bicubic surface. A smaller step cannot recover detail missing
 from the dataset. The geometric model includes curvature by default and
-applies no atmospheric refraction.
+applies no atmospheric refraction. For a point-to-point profile, you can also
+[compare an effective Earth radius](docs/refraction.md) with the geometric result.
 
 ## DTED (Digital Terrain Elevation Data)
 

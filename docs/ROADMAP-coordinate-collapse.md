@@ -20,7 +20,7 @@ distinction when sharing code between them.
 different origin, alternative storage units, local tolerances and arithmetic in the left
 operand's axes. Preserve these cases when changing the shared conversion path.
 
-## Remaining vector work
+## Vector migration
 
 [Issue #7](https://github.com/nholthaus/coordinates/issues/7) tracks the migration.
 [Vector3](../src/vector3.h) supplies unit-aware algebra and optional Eigen interoperation.
@@ -37,11 +37,10 @@ creates a one-metre direction at the site's origin and observation date.
 The [legacy factory](../src/vectorENU.h) forwards to it. At zero elevation,
 90° clockwise from north points east.
 
-**Still open.** Compare construction, component names, point differences, point
-offsets and frame checks before replacing legacy implementations. Legacy
-`vector()` returns a Cartesian tuple in metres even for feet-backed vectors.
-The general vector exposes its storage unit. Preserve supported calls through
-adapters where needed and document any source incompatibility.
+The [migration guide](vectors.md) and [tests](../test/suites/vectormigrationtest.cpp)
+cover construction, component order, point differences, point offsets and frame checks.
+Keep the existing names for compatibility. Legacy `vector()` returns a Cartesian tuple
+in metres even for feet-backed vectors. The general vector exposes its storage unit.
 
 Use the [legacy tests](../test/vectorTest.h) alongside the [general vector tests](../test/vectorFirstClassTest.h).
 Include mixed scales, different anchors and tiny offsets at Earth-scale positions.

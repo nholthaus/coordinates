@@ -343,6 +343,7 @@ jobs:
 
           cat > consumer/main.cpp <<'EOF'
           #include <coordinates.h>
+          #include <egm96gravity.h>
           #include <cmath>
 
           int main()

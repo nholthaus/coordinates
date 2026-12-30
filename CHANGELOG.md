@@ -12,6 +12,14 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- A local [GeoTIFF terrain source](docs/geotiff.md) supports Copernicus DEM surface
+  heights and other explicitly referenced WGS84 grids. GDAL is optional.
+- `GeodesicInverseResult::usedSphericalFallback()` identifies approximate inverse
+  solutions. Rebuild code that exchanges this result because its layout changed.
+  A direct leg of zero length keeps the exact start. Full turns now enter the solver.
+- The [EGM96 gravity model](docs/fields.md#use-the-egm96-field) takes a local
+  coefficient file. The [effective Earth radius](docs/refraction.md) is opt-in
+  for a point-to-point terrain profile.
 - [Route geometry](docs/navigation.md) covers rhumb lines, signed track distances,
   intermediate positions, local intersections and coordinated turns.
 - [Normal gravity and the standard atmosphere](docs/fields.md) distinguish geometric

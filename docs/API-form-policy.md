@@ -1,91 +1,32 @@
-# API-form policy — conversions vs. two-point measurements
+# Choosing a Coordinates interface
 
-> The open question "constructor vs free function vs member" resolved into a coherent, ergonomic,
-> discoverable policy. The key insight: there are **two independent axes**, and they are apples and
-> oranges — a conversion re-expresses one value; a measurement computes a relationship between two.
-> Each gets its own policy. Goal: maximally ergonomic + discoverable (leans members) without DRY
-> violations. Grounded in the `units` idiom the library is built on and the `Coordinate<Frame,Tuple>`
-> end-state in `ROADMAP-modernization.md`.
+Start with the expression a caller would write. Keep one implementation of the calculation. A named member can forward to it when the object already supplies the information it needs.
 
----
+```cpp
+#include <coordinates.h>
+using namespace units::literals;
 
-## Plan A — Conversions (one value, re-expressed)
+const LLA departure(42_deg, -71_deg, 23_m), arrival(42_deg, -70_deg, 12_m);
+const ECEF earthFixed = departure;
+const auto chord = departure.slantRangeTo(arrival);
+const auto arc = departure.geodesicDistanceTo(arrival);
+const auto route = departure.inverseTo(arrival);
+const auto halfway = fractionAlongTrack(departure, arrival, 0.5);
+```
 
-A conversion takes a value and yields *the same thing in a different representation*: a frame change
-(`ECEF` ↔ `LLA`), a same-dimension kind change (geodetic ↔ geocentric latitude, orthometric ↔ ellipsoidal
-height), or a unit change (`meters` ↔ `feet`). The **`units` idiom** is the model, and the library already
-consumes it internally:
+## Changing how a value is expressed
 
-- **Converting constructor / `operator=`** — the implicit init surface: `ECEF e = lla;`. This is *the one
-  place frame conversion is wired* (it delegates to the free `convert` engine → LCA dispatch). Kept.
-- **Member `.to<Target>()`** — the explicit, prvalue-returning verb, target-type-driven, exactly as
-  `units` (`x.to<meters>()`) and `units::kind` (`k.to<PlainTarget>()` / `to<WrapperTarget>()`) do it. The
-  daily conversion verb.
-- **Free `convert<From,To>()`** — the buried engine; not the daily surface.
+- Use the converting constructor or assignment for a position. Supply the destination's origin and date when they matter. The [frame graph](../src/frameOfReference.h) owns the transformation.
+- Use the quantity's own `to<Unit>()` for a change of scale. A generic `position.to<TargetFrame>()` was proposed in the [original design](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/API-form-policy.md). The existing constructor covers the usual case.
+- Use a named member when a conversion needs the position's datum, such as `departure.geocentricLatitude()` or `departure.toEllipsoidHeight()`. Preserve a missing height correction as an error.
+- A free vector rotates without translating. For a velocity, distinguish [changing axes and changing observer](../README.md#motion-and-routes).
 
-**Policy:**
-1. Frame conversion stays the converting-ctor + a member `.to<TargetFrame>()` (the units idiom).
-2. Same-dimension unit/scale changes stay on `units`' own `.to<Unit>()` — not re-wrapped at the coordinate
-   level. One verb, one meaning per layer.
-3. Same-dimension **kind** conversions that need the datum/ellipsoid (geodetic↔geocentric latitude,
-   ortho↔ellipsoid height) are exposed as **members on a position** (the position carries its datum, so the
-   call is zero-argument and reads cleanly): `pos.geocentricLatitude()`, `pos.toEllipsoidHeight()` — the
-   latter already exists and is the template. A bare `angles::Latitude` value has no datum, so the
-   value-level converter (`convertLatitude<To,Ellipsoid>`) stays a free function; the ergonomic front door
-   is the position member.
-4. DRY: after the `Coordinate<Frame,Tuple>` collapse these members live once in one template body. Until
-   then they follow the house style (thin per-class forwarders, as `toEllipsoidHeight()` already does).
+## Measuring a relationship
 
-[Current members](../src/axisAccessors.h) include height and latitude conversions on a position.
-Use the converting constructor for a new frame. A generic position `to<TargetFrame>()` remains a proposal.
+Use a name that identifies the physical quantity. The straight-line chord and surface arc above are both lengths, with different [quantity kinds](ROADMAP-strong-typed-kinds.md). An AER position's `range()` simply reads its stored value.
 
----
+Use `departure.inverseTo(arrival)` when several results come from the same solve. Check `route.usedSphericalFallback()` when an ellipsoidal answer is essential. Operations involving a third point or an explicit model read naturally as free functions such as `crossTrackDistance(fix, departure, arrival)` and `gravityVector(departure, model)`.
 
-## Plan B — Two-point measurements (a relationship between two points)
+## Adding an operation
 
-A measurement is **not** a conversion. It computes a scalar/angle *relationship between two distinct
-points* — a distance, a range, a bearing. It is inherently binary; `to<>` has nothing to do with it (a
-point class would never use `to` for a range). The natural, discoverable form is the directional
-**`a.<measure>To(b)`** member, with the free two-argument function as the SSOT engine underneath.
-
-**Policy:**
-1. The `...To(other)` member is the ergonomic surface: `a.geodesicDistanceTo(b)`, `a.slantRangeTo(b)`,
-   `a.euclideanDistanceTo(b)`, `a.bearingTo(b)`. Directional (`this` → argument), returns the tagged kind.
-2. The free two-argument function (`coordinates::distance(a,b)`, `geodesicInverse<Datum>(a,b)`, …) is the
-   single implementation; the member is a thin forwarder. This is already true for `distance()`.
-3. **Symmetric** relationships with no privileged receiver (a plain point-to-point `distance` where neither
-   is "from"), and constructions where *neither* operand is a natural `this` (`AER::fromObserver(obs,tgt)`),
-   stay free functions / static factories — a member would arbitrarily privilege one operand.
-4. Consistency of naming: the measurement family is uniform — `euclideanDistanceTo`, `slantRangeTo`,
-   `geodesicDistanceTo`, `bearingTo` — each returning the kind its quantity genuinely is. A slant range and
-   a Euclidean distance are the SAME quantity (a straight-line distance through 3-space carries no reference
-   surface), so both return `ranges::Euclidean`; `slantRangeTo` is a use-name, not a distinct kind. Only a
-   geodesic distance (a surface arc) is a distinct `ranges::Geodesic`, so the caller cannot confuse a surface
-   distance with a straight-line one. This is the "don't over-kind things that are the same" discipline: tag
-   a distinct kind only where the reference genuinely differs.
-5. DRY: like Plan A, these members are thin forwarders. They collapse to one body under
-   `Coordinate<Frame,Tuple>`; until then they match the existing per-class forwarder style.
-
-[Geodetic accessors](../src/axisAccessors.h) now include `slantRangeTo`, `geodesicDistanceTo` and
-`bearingTo`. The first returns a straight-line length and the second a surface distance.
-`range()` on AER reads a stored value.
-
----
-
-## The DRY question (applies to BOTH plans)
-
-Members are ergonomic; the hazard is that the six `position*.h` files are copy-pasted today (no CRTP, no
-mixin — just thin forwarders over a shared free-function layer in `point.h`). Adding member ergonomics the
-naive way multiplies that copy-paste. Three ways to get members without new duplication, in increasing cost:
-
-1. **Accept targeted duplication now** — add the members as thin one-line forwarders, matching the existing
-   `distance()` copy-paste style. Fastest; adds to the debt the collapse later erases.
-2. **Shared CRTP/mixin** — factor the forwarders into a base the six positions inherit; each member written
-   once. Mid cost; the roadmap says "no CRTP," so it is a stepping-stone, not the end-state.
-3. **`Coordinate<Frame,Tuple>` collapse (roadmap Phase 3)** — one template body, six aliases; every member
-   (and both plans' surfaces) written once; named accessors → `frame_axes<Frame>` trait. The honest,
-   intended end-state; a real rearchitect, several commits, beyond the kind-tagging campaign.
-
-**This choice is orthogonal to the two policies** — the policies say *what shape the API is*; this says
-*where the shared implementation lives*. Ratify the policies first; pick the DRY mechanism per the appetite
-for rearchitecting now vs. later.
+The five [position aliases](ROADMAP-coordinate-collapse.md) share [Coordinate](../src/coordinate.h). Put shared behavior there and frame-specific members in [AxisAccessors](../src/axisAccessors.h). Use the existing [vector](vectors.md), pose, entity or terrain type when it already represents the input. Keep optional readers and large datasets out of ordinary calls. Add a short usage example and test the units, frame and numeric result together.
