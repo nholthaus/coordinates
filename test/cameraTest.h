@@ -84,6 +84,47 @@ inline namespace coordinates
 		EXPECT_EQ(initial.column, camera.project(point).column);
 	}
 
+	TEST_F(CameraTest, verticalViewsKeepRightAndSeparateBothImageAxes)
+	{
+		Camera camera(640, 480, 90_deg);
+		for (const auto z : {100_m, -100_m})
+		{
+			camera.lookAt({0_m, 0_m, 0_m}, {0_m, 0_m, z});
+			const auto centre = camera.project({0_m, 0_m, z});
+			const auto right  = camera.project({0_m, 10_m, z});
+			const auto above  = camera.project({z > 0_m ? 10_m : -10_m, 0_m, z});
+			EXPECT_EQ(320, centre.column);
+			EXPECT_EQ(240, centre.row);
+			EXPECT_EQ(344, right.column);
+			EXPECT_EQ(240, right.row);
+			EXPECT_EQ(320, above.column);
+			EXPECT_EQ(216, above.row);
+		}
+	}
+
+	TEST_F(CameraTest, aimedViewHonoursRollAndHandlesParallelUp)
+	{
+		Camera camera(640, 480, 90_deg);
+		// A usable up vector still defines roll, even for an exactly vertical view.
+		camera.lookAt({0_m, 0_m, 0_m}, {0_m, 0_m, 100_m}, {0., 2., 0.});
+		EXPECT_EQ(296, camera.project({10_m, 0_m, 100_m}).column);
+		// A small horizontal component fixes the direction of the screen's right axis.
+		camera.lookAt({0_m, 0_m, 0_m}, {0_m, 0.000001_m, 100_m});
+		EXPECT_EQ(296, camera.project({10_m, 0_m, 100_m}).column);
+		camera.lookAt({0_m, 0_m, 0_m}, {100_m, 0_m, 0_m}, {1., 0., 0.});
+		EXPECT_EQ(344, camera.project({100_m, 10_m, 0_m}).column);
+	}
+
+	TEST_F(CameraTest, invalidAimPreservesPreviousView)
+	{
+		auto camera = forwardCamera();
+		const CartesianTuple point(20_m, 10_m, 5_m);
+		const auto original = camera.project(point);
+		EXPECT_THROW(camera.lookAt(point, point), std::invalid_argument);
+		EXPECT_EQ(original.column, camera.project(point).column);
+		EXPECT_EQ(original.row, camera.project(point).row);
+	}
+
 	TEST_F(CameraTest, clipBeforeDividingByForwardDepth)
 	{
 		const Camera         camera(100, 100, 90_deg);

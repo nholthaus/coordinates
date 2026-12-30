@@ -42,6 +42,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include <units.h>
@@ -87,12 +88,26 @@ inline namespace coordinates
 
 			/// Place the camera at `eye` looking at `target`, deriving the right/up/forward basis. `worldUp`
 			/// disambiguates roll (default -z, i.e. world up in the aerospace down-is-+z convention).
+			/// If up gives no roll, use -z away from vertical and signed x near vertical.
+			/// Looking straight down or up then keeps +y to the right. A zero sightline is invalid.
 			Camera& lookAt(const CartesianTuple& eye, const CartesianTuple& target,
 			               const Vector3<dimensionless<>>& worldUp = Vector3<dimensionless<>>(0.0, 0.0, -1.0))
 			{
+				const auto forward = (target - eye).normalized();
+				if (forward.isNull() || !std::isfinite(forward.magnitudeSquared().raw()))
+					throw std::invalid_argument("Camera needs a finite, nonzero sightline");
+
+				auto right = forward.cross(worldUp.normalized());
+				if (right.magnitude().raw() <= 8 * std::numeric_limits<double>::epsilon())
+				{
+					// A parallel up vector has no component in the image plane.
+					const double z = forward.z().raw();
+					using Axis     = Vector3<dimensionless<>>;
+					right = forward.cross(std::abs(z) > 0.9 ? Axis(std::copysign(1., z), 0., 0.) : Axis(0., 0., -1.));
+				}
 				m_eye     = eye;
-				m_forward = (target - eye).normalized();
-				m_right   = m_forward.cross(worldUp).normalized();
+				m_forward = forward;
+				m_right   = right.normalized();
 				m_up      = m_right.cross(m_forward);
 				return *this;
 			}
