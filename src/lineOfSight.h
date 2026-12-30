@@ -74,6 +74,9 @@ inline namespace coordinates
 		}
 	}
 
+	/// Effective radius divided by the datum's semimajor axis, for a single point-to-point profile.
+	using EarthRadiusFactor = units::kind<"earth_radius_factor", units::dimensionless<>>;
+
 	/// A sampled ray in local geodetic angles. An empty range means no hit through the search limit.
 	struct TerrainMaskSample
 	{
@@ -301,9 +304,21 @@ inline namespace coordinates
 		template<class Point>
 		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
 		[[nodiscard]] TerrainResult<Sightline<Datum>> visibility(const Point& target) const
+		{ return visibility(target, EarthRadiusFactor{1}); }
+
+		/// Approximate constant refraction on this profile only. Unity selects the geometric query.
+		/// The reported range is still the physical ECEF chord to the obstruction.
+		template<class Point>
+		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
+		[[nodiscard]] TerrainResult<Sightline<Datum>> visibility(const Point& target, std::same_as<EarthRadiusFactor> auto factor) const
 		{
+			if (!(factor.raw() > 0 && std::isfinite(factor.raw())))
+				throw std::invalid_argument("Effective Earth radius factor must be finite and positive");
+			if (factor.raw() != 1 && !m_opt.useEarthCurvature)
+				throw std::invalid_argument("Refraction requires Earth curvature");
+
 			Sightline<Datum> result{};
-			const auto status = trace_(target, &result);
+			const auto status = trace_(target, &result, factor);
 			if (!status)
 				return std::unexpected(status.error());
 			result.status = *status;
@@ -312,15 +327,17 @@ inline namespace coordinates
 
 	private:
 		template<class Point>
-		[[nodiscard]] TerrainResult<Visibility> trace_(const Point& target, Sightline<Datum>* details) const
+		[[nodiscard]] TerrainResult<Visibility> trace_(const Point& target, Sightline<Datum>* details,
+		                                               EarthRadiusFactor factor = EarthRadiusFactor{1}) const
 		{
 			const auto converted = position_(target);
 			if (!converted)
 				return std::unexpected(converted.error());
 			const auto& tgt = *converted;
 
-			// Optional cheap early-out: if the ellipsoid blocks it, terrain can't help.
-			if (m_opt.useEarthCurvature && m_opt.preferFastEarlyOut)
+			// The physical ECEF chord is only a valid limb test for an unrefracted sightline.
+			const bool refracted = factor.raw() != 1;
+			if (!refracted && m_opt.useEarthCurvature && m_opt.preferFastEarlyOut)
 			{
 				if constexpr (!terrainDetail::hasCorrection<Vertical>)
 					return std::unexpected(TerrainError::ConversionUnavailable);
@@ -336,14 +353,29 @@ inline namespace coordinates
 
 			// Aim through the target using the very same height model as the terrain samples.
 			// A chord elevation from ECEF would include curvature even in flat mode.
-			const auto observer = terrainHeight_(m_observerGeodetic);
-			const auto destination = terrainHeight_(tgt);
+			using Ellipsoid = typename Datum::reference_ellipsoid;
+			const auto observer = refracted ? terrainHeight_<Ellipsoid>(m_observerGeodetic) : terrainHeight_(m_observerGeodetic);
+			const auto destination = refracted ? terrainHeight_<Ellipsoid>(tgt) : terrainHeight_(tgt);
 			if (!observer || !destination)
 				return std::unexpected(observer ? destination.error() : observer.error());
+			const auto rise = curvatureRise_(r, factor);
+			bool blockedByLimb = false;
+			if (refracted)
+			{
+				// The parabolic profile crosses the limb when the endpoint horizons do not meet:
+				// D > sqrt(2 k a h0) + sqrt(2 k a h1). Test this independently of sample spacing.
+				const auto h0 = observer->raw(), h1 = destination->raw();
+				if (!std::isfinite(h0) || !std::isfinite(h1))
+					return std::unexpected(TerrainError::InvalidLocation);
+				blockedByLimb = h0 < 0 || h1 < 0 || rise.raw() > h0 + h1 + 2 * std::sqrt(h0 * h1);
+				if (blockedByLimb && m_opt.preferFastEarlyOut)
+					return Visibility::BlockedByEllipsoid;
+			}
+
 			const auto azi   = path.initialBearing().template to<degrees<T>>();
 			const auto dh    = *destination - *observer;
-			const T    slope = (dh - curvatureRise_(r)).value() / r.value();
-			const auto result = terrainAlongPath_(azi, slope, r, *observer, &tgt);
+			const T    slope = (dh - rise).value() / r.value();
+			const auto result = terrainAlongPath_(azi, slope, r, *observer, &tgt, factor);
 			if (!result)
 				return std::unexpected(result.error());
 			const auto& hit = *result;
@@ -358,6 +390,8 @@ inline namespace coordinates
 				}
 				return Visibility::BlockedByTerrain;
 			}
+			if (blockedByLimb)
+				return Visibility::BlockedByEllipsoid;
 			if (r > m_opt.maxRange)
 				return std::unexpected(TerrainError::RangeLimit);
 			return Visibility::Clear;
@@ -664,17 +698,18 @@ inline namespace coordinates
 				return PositionGeodetic<Datum>(point);
 		}
 
+		template<class Reference = GroundReference>
 		[[nodiscard]] static TerrainResult<meters<T>> terrainHeight_(const PositionGeodetic<Datum>& point)
 		{
-			return terrainDetail::convertHeight<Vertical, GroundReference>(
+			return terrainDetail::convertHeight<Vertical, Reference>(
 			    point.latitude().template to<degrees<>>(), point.longitude().template to<degrees<>>(),
 			    point.altitude().template to<meters<>>());
 		}
 
 		// Relative to the curved surface a level ray rises by s^2 / (2R).
-		[[nodiscard]] meters<T> curvatureRise_(meters<T> range) const
+		[[nodiscard]] meters<T> curvatureRise_(meters<T> range, EarthRadiusFactor factor) const
 		{
-			const meters<T> radius = traits::datum_traits<Datum>::reference_ellipsoid::a();
+			const meters<T> radius = traits::datum_traits<Datum>::reference_ellipsoid::a() * factor.raw();
 			return m_opt.useEarthCurvature ? (range * range) / (2.0 * radius) : meters<T>{};
 		}
 
@@ -759,7 +794,8 @@ inline namespace coordinates
 		// March in surface distance until a sample is on or below the terrain. Then bisect
 		// the same height function, keeping the last blocked sample as the upper bound.
 		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> terrainAlongPath_(
-		    const degrees<T> azimuth, const T slope, meters<T> limit, meters<T> observer, const PositionGeodetic<Datum>* target = nullptr) const
+		    const degrees<T> azimuth, const T slope, meters<T> limit, meters<T> observer,
+		    const PositionGeodetic<Datum>* target = nullptr, EarthRadiusFactor factor = EarthRadiusFactor{1}) const
 		{
 			if (limit > m_opt.maxRange)
 				target = nullptr;
@@ -782,12 +818,22 @@ inline namespace coordinates
 			{
 				// Use the exact endpoint on tile edges instead of round-tripping through a geodesic.
 				auto point = target && range == limit ? *target : coordinates::geodesicDirect(m_observerGeodetic, azimuth, range).destination();
-				const auto sample = groundAt_(point.latitude().template to<degrees<T>>(), point.longitude().template to<degrees<T>>());
+				const auto lat = point.latitude().template to<degrees<T>>();
+				const auto lon = point.longitude().template to<degrees<T>>();
+				const auto sample = groundAt_(lat, lon);
 				if (!sample)
 					return std::unexpected(sample.error());
 				const auto ground = *sample;
 
-				const auto height = observer + range * slope + curvatureRise_(range);
+				auto height = observer + range * slope + curvatureRise_(range, factor);
+				if (factor.raw() != 1)
+				{
+					// Evaluate the geoid at each sample to express the ellipsoidal profile in the terrain reference.
+					const auto local = terrainDetail::convertHeight<typename Datum::reference_ellipsoid, GroundReference>(lat, lon, height);
+					if (!local)
+						return std::unexpected(local.error());
+					height = *local;
+				}
 				if (height <= ground)
 				{
 					hit = TerrainHit{point, range, height, ground};
