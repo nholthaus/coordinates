@@ -39,7 +39,35 @@ The seven layers cover sea level through **86 km geometric** (about 84.852 km ge
 
 `gravityVector` points along geodetic down and preserves the site's origin, vertical datum and observation date. Convert this vector through the usual frame graph to express the acceleration in other axes. Both functions require a geodetic position on the WGS 84 ellipsoid, with latitude in [−90°, 90°], longitude in [−180°, 180°] or [0°, 360°] and a finite height. Invalid values throw `std::out_of_range`.
 
-The atmosphere functions and gravity at ellipsoidal sites can run at compile time. Orthometric sites use the datum's geoid at runtime to recover ellipsoidal height. The EGM96 grid in Coordinates stores geoid heights at 15 arc-minute intervals. That grid supplies a height correction only. Computing gravity from the EGM96 potential would require its separate degree-and-order 360 coefficients.
+The atmosphere functions and normal gravity at ellipsoidal sites can run at compile time. Orthometric sites use the datum's geoid at runtime to recover ellipsoidal height. The EGM96 grid in Coordinates stores geoid heights at 15 arc-minute intervals. That grid supplies a height correction only. Computing the acceleration uses separate harmonic coefficients.
+
+## Use the EGM96 field
+
+Save the [ICGEM EGM96.gfc coefficient file](https://icgem.gfz.de/getmodel/gfc/971b0a3b49a497910aad23cd85e066d4cd9af0aeafe7ce6301a696bed8570be3/EGM96.gfc) locally. Include the optional header and reuse the model across sites.
+
+```cpp
+#include <egm96gravity.h>
+using namespace units::literals;
+
+const EGM96Gravity model{"EGM96.gfc"};
+const PositionGeodetic<datums::WGS84_G1674> site(45_deg, 45_deg, 1_km);
+const auto local = gravityVector(site, model);
+const auto [north, east, down] = local.vector();
+```
+
+At this site the components are about −0.00001885, −0.00035389 and 9.80283794 m/s². This is apparent gravity in Earth-fixed axes. It includes centrifugal acceleration. Adding that term again in a simulation would count Earth's spin twice. Use ordinary vector conversion to express the result in ECEF or ENU.
+
+The reader accepts the tide-free, fully normalized ICGEM file in degree order, with degree one omitted. Loading checks the model name, constants, ordering and completeness. A missing or incompatible file raises `std::runtime_error`. The model evaluates all degrees and orders through 360 in memory. The calculation differentiates the potential in geocentric coordinates and rotates the result into geodetic north and down. At a pole the supplied longitude sets the local axes. The file gives a radius of 6,378,136.3 m and GM of 398,600,441,500,000 m³/s². WGS 84 still defines the position ellipsoid. Use this exterior field near or above Earth's surface. The calculation rejects geocentric radii below 99% of the model radius. It cannot resolve local terrain density or tides.
+
+The [tests](../test/suites/egm96gravitytest.cpp) generate a synthetic field in C++ for closed-form checks, including a polar case and the final order. For the 24 full-field comparisons, configure with the path to your copy.
+
+```sh
+cmake -S . -B build -DCOORDINATES_TEST_EGM96_FILE=/path/to/EGM96.gfc
+cmake --build build --config Release
+ctest --test-dir build -C Release -R 'GravityCoefficients|Egm96Gravity' --output-on-failure
+```
+
+The reference file's SHA-256 is `5247a9e9c316dd2c8f8fd491d53be0e163cb5cb3676b021754240cc9e44cb43b`. To reproduce the comparison with [GeographicLib 2.5 Gravity](https://geographiclib.sourceforge.io/C++/doc/Gravity.1.html), copy its [EGM96 distribution](https://downloads.sourceforge.net/project/geographiclib/gravity-distrib/egm96.zip) to a separate directory. Set `ModelRadius` and `ModelMass` in the copied `egm96.egm` to the two ICGEM values above. Leave the reference ellipsoid unchanged. Run `Gravity -d <directory> -n egm96 -N 360 -M 360 -G -p 16` on latitude, longitude and ellipsoidal height. Compare its east, north, up output to the corresponding signed components here. This tests numerical agreement for a specified model. Local gravity measurements can differ.
 
 ## References and independent checks
 

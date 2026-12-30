@@ -53,6 +53,7 @@ set(PUBLIC_HEADERS
         shoreline.h
         heights.h
         fields.h
+        egm96gravity.h
         inertial.h
         navigation.h
         kinematics.h

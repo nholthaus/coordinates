@@ -129,6 +129,13 @@ gfc 2 2 -2e-6 7e-6 0 0
 		EXPECT_EQ(FrameData(msl.point(), msl.date()), corrected.frameData());
 #endif
 
+		// Differentiate the degree-two Cartesian potential at 45 N, 30 E, 100 ft.
+		// The final order is negligible here (cos(geocentric latitude)^360 < 1e-52).
+		const auto oblique = gravityVector(PositionGeodetic<Wgs, radians, feet>(radians<>(45_deg), radians<>(30_deg), 100_ft), model);
+		EXPECT_NEAR(0.002678736702094, oblique.components().x().raw(), tolerance);
+		EXPECT_NEAR(-0.000015152243231, oblique.components().y().raw(), tolerance);
+		EXPECT_NEAR(9.807658442930151, oblique.components().z().raw(), tolerance);
+
 		// At longitude zero the order-one terms survive in the horizontal gradient
 		// at each pole. Only the east component changes sign across the poles.
 		const double polar = gm / (b * b);

@@ -36,6 +36,16 @@ target_link_libraries(coordTest PRIVATE
 
 coordinates_set_warnings(coordTest)
 
+# A local copy of the ICGEM degree-360 file enables the independent full-field comparisons.
+set(COORDINATES_TEST_EGM96_FILE "" CACHE FILEPATH "Optional EGM96.gfc file for gravity tests")
+if (COORDINATES_TEST_EGM96_FILE)
+    if (NOT EXISTS "${COORDINATES_TEST_EGM96_FILE}")
+        message(FATAL_ERROR "COORDINATES_TEST_EGM96_FILE must point to EGM96.gfc")
+    endif()
+    set_source_files_properties(suites/egm96gravitytest.cpp PROPERTIES
+        COMPILE_DEFINITIONS "COORDINATES_TEST_EGM96_FILE=\"${COORDINATES_TEST_EGM96_FILE}\"")
+endif()
+
 if (COORDINATES_ENABLE_GEOTIFF)
     # Write small deterministic fixtures through the same installed GDAL package.
     target_link_libraries(coordTest PRIVATE GDAL::GDAL)
