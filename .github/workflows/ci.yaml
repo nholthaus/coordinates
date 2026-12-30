@@ -357,6 +357,20 @@ jobs:
               static_assert(back.x().raw() > 6378136.999999 && back.x().raw() < 6378137.000001);
               static_assert(back.y().raw() > -1e-6 && back.y().raw() < 1e-6);
 
+              constexpr Vector<Fixed> radius(6378137_m, 0_m, 0_m);
+              constexpr RelativeVelocity<Fixed> parked{};
+              constexpr auto moving = relativeTo<Inertial>(parked, radius);
+              constexpr auto orbit = expressedIn<Inertial>(moving, at);
+              static_assert(orbit.value.magnitudeSquared().raw() > 216300);
+
+              Entity<datums::WGS84_G1674> aircraft(ECEF(6378137_m, 0_m, 0_m));
+              const auto linear = 2_mps / 1_s;
+              const auto roll = 1_rad / 1_s / 1_s;
+              const auto change = aircraft.derivative({linear, {}, {}}, {roll, {}, {}});
+              const auto rate = aircraft.pose().rotateDirection(aircraft.angularRate().components());
+              if (change.angularAcceleration.x() != roll || !rate.isNull())
+                  return 1;
+
               constexpr LLA start(42_deg, -71_deg, 0_m), end(42_deg, -70_deg, 0_m);
               static_assert(normalGravity(start).value() > 9.8);
               constexpr auto air = standardAtmosphere(heights::Geometric{0_m});

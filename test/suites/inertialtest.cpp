@@ -57,6 +57,33 @@ namespace
 		}
 	}
 
+	template<class Velocity, class Radius>
+	concept CanChangeToInertial = requires(Velocity v, Radius r) { relativeTo<Inertial>(v, r); };
+
+	TEST(Inertial, parkedAtEquatorChangesSpeedOnlyWithObserver)
+	{
+		constexpr Vector<Fixed> site(6378137_m, 0_m, 0_m);
+		constexpr RelativeVelocity<Fixed> parked{};
+		constexpr auto moving = relativeTo<Inertial>(parked, site);
+		constexpr EarthRotation at(Days(0));
+		constexpr auto rotated = expressedIn<Inertial>(parked, at);
+		static_assert(sizeof(parked) == sizeof(VelocityVector<Fixed>));
+		static_assert(!CanChangeToInertial<decltype(moving), Vector<Fixed>>);
+		static_assert(!CanChangeToInertial<decltype(parked), Vector<Inertial>>);
+		static_assert(!CanChangeToInertial<decltype(parked), VelocityVector<Fixed>>);
+		static_assert(std::same_as<decltype(moving), const RelativeVelocity<Inertial, Fixed>>);
+		static_assert(std::same_as<decltype(rotated), const RelativeVelocity<Fixed, Inertial>>);
+		static_assert(rotated.value.isNull());
+		static_assert(moving.value.components().y().raw() > 465.1);
+		EXPECT_NEAR(moving.value.components().y().raw(), 465.10108489755, 1e-10);
+		const auto orbit = expressedIn<Inertial>(moving, at);
+		EXPECT_NEAR(orbit.value.components().x().raw(), 465.10108489755 * 0.983379932879682, 1e-10);
+		EXPECT_NEAR(orbit.value.components().y().raw(), 465.10108489755 * 0.181559653033243, 1e-10);
+		const Vector<Inertial> radius(at.fixedToInertial().rotate(site.components()));
+		EXPECT_NEAR(relativeTo<Fixed>(orbit, radius).value.magnitude().raw(), 0, 1e-10);
+		EXPECT_NEAR(expressedIn<Fixed>(orbit, at).value.components().y().raw(), 465.10108489755, 1e-10);
+	}
+
 	TEST(Inertial, reachesGeodeticThroughEarthFixed)
 	{
 		// At zero ERA, the prime meridian on the equator lies on both X axes.

@@ -99,6 +99,51 @@ inline namespace coordinates
 			}
 		};
 	}    // namespace coordinateFrames
+
+	/// A velocity measured relative to Observer, with components along Axes.
+	/// The observer adds no storage. A change of axes alone never changes the observer.
+	template<class Observer, class Axes = Observer>
+	struct RelativeVelocity
+	{
+		VelocityVector<Axes> value;
+	};
+
+	namespace kinematicsDetail
+	{
+		template<class From, class To>
+		concept earthSpinPair = (std::same_as<From, ECEFFrame<typename From::datum_type>> &&
+		                         std::same_as<To, ECIFrame<typename From::datum_type>>) ||
+		                        (std::same_as<From, ECIFrame<typename From::datum_type>> &&
+		                         std::same_as<To, ECEFFrame<typename From::datum_type>>);
+	}
+
+	/// Change between inertial and Earth-fixed observers, keeping the same axes.
+	/// Supply the displacement from Earth's centre in the axes of the input velocity.
+	template<class To, class From, class Axes, class Unit>
+	    requires(kinematicsDetail::earthSpinPair<From, To> &&
+	             (std::same_as<Axes, From> || std::same_as<Axes, To>) && units::Length<Unit>)
+	[[nodiscard]] constexpr RelativeVelocity<To, Axes> relativeTo(const RelativeVelocity<From, Axes>& v, const Vector<Axes, Unit>& radius)
+	{
+		using Datum = typename Axes::datum_type;
+		const AngularRateVector<Axes> spin(earth::angularVelocity<Datum>().components());
+		const auto carried = tangentialVelocity(spin, radius);
+		if constexpr (std::same_as<To, ECIFrame<Datum>>)
+			return {v.value + carried};
+		else
+			return {v.value - carried};
+	}
+
+	/// Rotate the components at the supplied UT1 instant, keeping the same observer.
+	template<class To, class Observer, class From>
+	    requires kinematicsDetail::earthSpinPair<From, To>
+	[[nodiscard]] constexpr RelativeVelocity<Observer, To> expressedIn(const RelativeVelocity<Observer, From>& v, const EarthRotation& at)
+	{
+		const auto& q = at.fixedToInertial();
+		const auto rotation = std::same_as<From, ECEFFrame<typename From::datum_type>> ? q : q.conjugate();
+		VelocityVector<To> result(rotation.rotate(v.value.components()));
+		result.setFrameData(v.value.frameData());
+		return {result};
+	}
 }    // namespace coordinates
 
 #endif    // coordinates_inertial_h
