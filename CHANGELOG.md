@@ -12,6 +12,14 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- [Route geometry](docs/navigation.md) covers rhumb lines, signed track distances,
+  intermediate positions, local intersections and coordinated turns.
+- [Normal gravity and the standard atmosphere](docs/fields.md) distinguish geometric
+  and geopotential height and preserve the local frame of the gravity vector.
+- [Relative velocity and rigid motion](README.md#motion-and-routes) distinguish changes of
+  observer from changes of axes. Mounted positions keep their observation date.
+- [Visibility](README.md#visibility) reports the blocking check, sampled terrain
+  obstructions and slant ranges across a field of view.
 - Construct a geodetic point with `heights::AboveGroundLevel{100_ft}` or choose a source
   with `heights::AboveGroundLevel{100_ft, terrain}`. Recover clearance with `terrain.heightAboveGround(point)`.
 - **Height migration.** Terrain visibility now honors the input datum. Use
@@ -20,7 +28,8 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 - `EarthRotation` and `ECIFrame` use caller-supplied UT1 for spin-only position conversions.
   Tangential velocity and centrifugal acceleration join the Coriolis term. Local terms
   preserve the input origin and date and reject mismatched local frames.
-- Legacy vector scaling preserves frame information. The general ENU vector now accepts `fromAER`.
+- [Vector migration](docs/vectors.md) preserves scale and frame information. ECEF point differences
+  keep the left operand's date. The general ENU vector now accepts `fromAER`.
 - Standalone map projections, a reversible raster viewport and geographic overlays
   including a bank-aware aircraft symbol. See [drawing maps](docs/maps.md).
 

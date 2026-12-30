@@ -13,19 +13,19 @@ The [changelog](../CHANGELOG.md) records changes for consumers.
 - [Terrain](../src/terrain.h) supports selected sources. The checked path distinguishes missing coverage from measured zero. [Visibility](../src/lineOfSight.h) samples through the range limit. [Maps](maps.md) combine projected data, terrain and overlays.
 - [CI](../.github/workflows/ci.yaml) exercises MSVC, Clang, GCC, sanitizers, Eigen, disabled data features and an installed consumer. [Baseline results](https://github.com/nholthaus/coordinates/actions/runs/52636189248) cover the [reviewed revision](https://github.com/nholthaus/coordinates/tree/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3).
 
-## Open requests
+## Requests
 
 Each issue owns its acceptance criteria. Check an item when the public operation and its tests are both present. Preserve working callers or document the migration.
 
 | Request | Available | Remaining work |
 | --- | --- | --- |
-| [#7 Vectors](https://github.com/nholthaus/coordinates/issues/7) | Typed algebra, optional Eigen, legacy scaling and a common ENU direction factory | Compare point arithmetic and component conventions before replacing compatibility classes. |
-| [#8 Rates](https://github.com/nholthaus/coordinates/issues/8) | Velocity, acceleration, angular rate, transport, tangential velocity, Coriolis and centrifugal terms | Distinguish observer motion from a change of axes. Verify body rates and lever arms. |
-| [#9 Fields](https://github.com/nholthaus/coordinates/issues/9) | Ellipsoid constants and geoid undulation | Check normal gravity and standard atmosphere against reference tables. A higher-order gravity field requires geopotential data. |
+| [#7 Vectors](https://github.com/nholthaus/coordinates/issues/7) | Typed algebra, optional Eigen and [migration from all three legacy vector types](vectors.md) | Complete through migration. Existing names and point arithmetic remain available. |
+| [#8 Rates](https://github.com/nholthaus/coordinates/issues/8) | [Relative velocity, Earth and transport rates, Coriolis and centrifugal terms](../README.md#motion-and-routes), typed pose rotation and lever arms | Complete for Earth-fixed and inertial observers and local velocity components. Arbitrary trajectories stay separate. |
+| [#9 Fields](https://github.com/nholthaus/coordinates/issues/9) | [WGS84 normal gravity, dated NED gravity and lower standard atmosphere](fields.md) | Higher-order EGM96 gravity needs field coefficients and independent controls. The geoid grid alone gives heights. |
 | [#10 Inertial frame](https://github.com/nholthaus/coordinates/issues/10) | [Spin-only ECI and Earth rotation](../README.md#earth-rotation), with explicit UT1 and reference tests | Complete for the mean-rotation model. Full Earth orientation and trajectories are separate. |
-| [#11 Navigation](https://github.com/nholthaus/coordinates/issues/11) | Direct and inverse geodesics and bearings | Add rhumb lines, signed track distances, interpolation, intersections and turn geometry with stated domains. |
-| [#12 Visibility](https://github.com/nholthaus/coordinates/issues/12) | Field of view, datum-aware terrain intersections and checked sightlines | Identify visibility reasons, separate slant and surface ranges, test masks, refraction and sampling limits. |
-| [#13 Rigid motion](https://github.com/nholthaus/coordinates/issues/13) | Entity state, attitude derivative and propagation | Check body versus parent rates and add the derivative with supplied accelerations. Keep integration policy separate. |
+| [#11 Navigation](https://github.com/nholthaus/coordinates/issues/11) | [Rhumb lines, signed distances, interpolation, intersections and coordinated turns](navigation.md) | Complete for local intersections and fix-centred planar fly-by arcs. Guidance policy stays with the caller. |
+| [#12 Visibility](https://github.com/nholthaus/coordinates/issues/12) | [Visibility reasons, first sampled obstruction, slant range and angular mask](../README.md#visibility) | Check refraction against geometric paths. The optional footprint and guaranteed detection between samples are separate. |
+| [#13 Rigid motion](https://github.com/nholthaus/coordinates/issues/13) | [Entity state, derivatives and propagation](../README.md#motion-and-routes) and unit-preserving pose rotation | Complete using the existing Entity. The caller supplies accelerations and chooses the integration scheme. |
 | [#14 Projections](https://github.com/nholthaus/coordinates/issues/14) | [Standalone projections and reversible viewports](maps.md) with bounds and pixel tests | Complete for the four requested families. |
 | [#15 Geographic drawing](https://github.com/nholthaus/coordinates/issues/15) | [MapCanvas](maps.md#draw-a-flight-over-a-terrain-tile) with tracks, rays, markers and signed bank | Complete for north-up terrain overlays. |
 | [#16 Height above ground](https://github.com/nholthaus/coordinates/issues/16) | Typed construction and reverse lookup, checked conversion and missing-data tests | Complete for the default DTED source and supplied ground providers. |

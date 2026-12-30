@@ -738,6 +738,54 @@ Use `tangentialVelocity(omega, offset)` for the velocity due to rotation.
 `centrifugalAcceleration(omega, offset)` gives the outward apparent acceleration.
 Use the same axes, local origin and observation date for both inputs.
 
+## Motion and routes
+
+A receiver parked on the equator has zero ground speed. Viewed from inertial
+space it travels east at about 465.1 m/s. Keep the observer and the axes
+separate when both matter. Using the frames and instant above,
+
+```cpp
+const Vector<Fixed> radius(6378137_m, 0_m, 0_m);
+const RelativeVelocity<Fixed> parked{};
+const auto moving = relativeTo<Inertial>(parked, radius); // still in Earth-fixed axes
+const auto orbit = expressedIn<Inertial>(moving, at);     // same motion in inertial axes
+const auto speed = orbit.value.magnitude();
+```
+
+`RelativeVelocity<Observer, Axes>` stores one velocity vector. The axes
+default to the observer's. Supply the geocentric displacement at the same
+instant and in the same axes as the velocity. The two operations above
+support the spin-only Earth model. For ordinary changes between Earth-fixed
+and tangent axes, use the existing `VelocityVector` conversions. Supply
+`transportRate` with a geodetic position and velocity in its local NED
+axes. Eastward transport is undefined at either exact pole.
+
+A moving `Entity` already holds position, attitude, ECEF velocity and body
+rate. Supply accelerations to obtain all four derivatives without advancing
+time. For example, a body rolling while accelerating forward along ECEF X
+at this instant can be written as
+
+```cpp
+Entity<datums::WGS84_G1674> aircraft(ECEF(6378137_m, 0_m, 0_m));
+const auto linear = 2_mps / 1_s;
+const auto roll = 1_rad / 1_s / 1_s;
+const auto change = aircraft.derivative({linear, {}, {}}, {roll, {}, {}});
+const auto rate = aircraft.pose().rotateDirection(aircraft.angularRate().components());
+```
+
+`change.velocity` and `change.acceleration` use ECEF axes.
+`change.attitudeRate` is the derivative of the body-to-parent quaternion,
+using the Hamilton product in the order ½ q ⊗ ω. As with `angularRate()`,
+the components of `change.angularAcceleration` use body axes.
+`rotateDirection` rotates components without adding translation or lever-arm
+motion. Use `tangentialVelocity` for a fixed offset. Differentiate the
+root of a rigid assembly. The existing `propagate(dt)` takes a first-order
+step at the current rates and normalizes the quaternion.
+
+See [route geometry](docs/navigation.md) for signed offsets, rhumb lines,
+intercepts and turns. See [gravity and air properties](docs/fields.md)
+for local acceleration and the standard atmosphere.
+
 ## Station Motion
 
 A datum conversion expresses a position in another frame at the observation date.
