@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Local velocity constructors inherit the supplied site's date when omitted.
+  Transport rate rejects missing anchors, mismatched axes and conflicting
+  dates (#33). Pass the site as the fourth constructor argument.
+- Entity-relative positions, displacements and rays retain the observer's
+  identity, pose and date (#34). Use `auto` or the entity's `observer_position`
+  type. Rebuild clients exchanging these types, entities or velocity vectors.
+  See the [migration examples](README.md#migrating-local-motion-and-observer-queries-after-200).
+- Inverse distances and bearings near terrestrial antipodes now stay on the
+  ellipsoid. The same solver supplies globe distances (#35). Existing route
+  and projection limits still apply.
+
 ## [2.0.0]
 
 Coordinates now requires C++23, CMake 3.28 and units 3.6.1. Rebuild callers

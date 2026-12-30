@@ -150,18 +150,21 @@ a copy and `station.propagate(v, epoch)` to update the station. Check any calls 
 previously discarded the return value. See the [changelog](CHANGELOG.md) for changes
 to height references, named quantities and observer-relative geometry.
 
-Three checks remain with the caller.
+### Migrating local motion and observer queries after 2.0.0
 
-- Pass `site.transportRate(v)` a velocity expressed in **that site's** north,
-  east and down axes at the observation date. A velocity anchored elsewhere
-  can have the same C++ type and point in the opposite direction.
-- Compare relative positions and rays only within the same observer pose
-  and date. For two different observers, use the Earth-fixed results of
-  `position()` and `ray()` or express both relative to one observer.
-- Near opposite sides of Earth, use `const auto path = a.inverseTo(b);`
-  and check `path.usedSphericalFallback()`. When true, the distance can
-  differ from an ellipsoidal result by tens of kilometres. The distance
-  and bearing shortcuts return the value alone.
+Rebuild applications and libraries that exchange velocity vectors, entities,
+relative positions or rays. The new checks require additional state.
+
+- Pass the site as the fourth argument when constructing a local velocity.
+  An omitted date now inherits the site's date. A component-only vector still
+  works for algebra. [Transport rate](#motion-and-routes) requires an anchor.
+- Use `auto` or `Body::observer_position` for `sensor.position(vehicle)`, where
+  `Body` is your entity type. Subtracting two readings in the same observation
+  gives a displacement vector. To compare readings from different vehicles,
+  query both in Earth-fixed axes or relative to one vehicle.
+- [Near-antipodal routes](docs/navigation.md#when-the-distance-model-matters)
+  on Earth now use the ellipsoid. Stored distances and bearings from a former
+  spherical approximation may change substantially.
 
 ---
 
@@ -400,11 +403,11 @@ at another date, supply its [velocity](#station-motion).
 
 ### Geodesic (Ellipsoid Surface) Operations
 
-The inverse solver uses the datum's reference ellipsoid. If the iteration
-fails near antipodes, it returns a spherical approximation. [Check the
-method](docs/navigation.md#when-the-distance-model-matters) with
-`a.inverseTo(b).usedSphericalFallback()` before using a result that requires
-ellipsoidal precision. The distance and bearing shortcuts omit this flag.
+The inverse solver uses the datum's reference ellipsoid for distance and
+both forward bearings. A separate [azimuth solve](docs/navigation.md#when-the-distance-model-matters)
+handles nearly opposite points on Earth. For a custom body, check
+`a.inverseTo(b).usedSphericalFallback()` before relying on an ellipsoid result.
+The single-value helpers omit this flag.
 
 - `inverseTo(const PositionGeodetic&)`  
   Returns a geodesic inverse result containing surface distance and bearings.
@@ -805,9 +808,21 @@ observation dates together, e.g. `parked.value.setFrameData(radius.frameData())`
 on a mutable `parked`. Different dates raise `std::invalid_argument`.
 The two operations above
 support the spin-only Earth model. For ordinary changes between Earth-fixed
-and tangent axes, use the existing `VelocityVector` conversions. Use
-`site.transportRate(velocity)` with a geodetic position and velocity in its local NED
-axes. Eastward transport is undefined at either exact pole.
+and tangent axes, use the existing `VelocityVector` conversions.
+
+The site supplies the local north, east and down axes for transport rate.
+
+```cpp
+const LLA site(42_deg, -71_deg, 23_m, 2024.5_yr);
+const VelocityVector<NED::reference_frame> velocity(0_mps, 100_mps, 0_mps, site);
+const auto rate = site.transportRate(velocity);
+```
+
+Both the member and free function reject missing origins, differing axes
+or conflicting dates with `std::invalid_argument`. An explicit fifth argument
+sets the velocity date. Longitude wraps at the date line. Height affects
+curvature through the site's ellipsoidal height. Eastward transport is
+undefined at either exact pole.
 
 A moving `Entity` already holds position, attitude, ECEF velocity and body
 rate. Supply accelerations to obtain all four derivatives without advancing
@@ -858,6 +873,17 @@ different datum, choose a matching `LineOfSight` and terrain source.
 The compiler rejects `onboard` there. Use `auto` for `sensor.position(aircraft)`
 as well. Its coordinates use the aircraft's axes and origin. Relative positions,
 poses and rays between assemblies with different dates throw `std::invalid_argument`.
+
+Local readings retain the observer's identity, world pose and date by value.
+Copies remain usable after the observer goes away. Combining different
+observations throws `std::logic_error`, even if a vehicle moved at the same
+observation date. To measure between two sensors, choose a common observer.
+
+```cpp
+const auto left = firstSensor.position(aircraft);
+const auto right = secondSensor.position(aircraft);
+const auto separation = left.distance(right);
+```
 
 See [route geometry](docs/navigation.md) for signed offsets, rhumb lines,
 intercepts and turns. See [gravity and air properties](docs/fields.md)
