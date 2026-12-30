@@ -41,12 +41,12 @@ The [release checklist](https://github.com/nholthaus/coordinates/issues/32) cove
 - [#26 Survey reconciliation](https://github.com/nholthaus/coordinates/issues/26). Tests separate base corrections, common errors, epoch changes and missing model coverage. Confirm which adjustments a receiver already applied.
 - [#32 Installation and verification](https://github.com/nholthaus/coordinates/issues/32). Check [datum references](oracle-worklist.md), individual headers and the [installed application](../test/consumer) with data options on and off.
 
-Check `usedSphericalFallback()` when a route requires an ellipsoidal solution. For relative queries the caller still distinguishes two observers of the same type.
-
 ### Follow-up work
 
 - [#27 Internal quantity checks](https://github.com/nholthaus/coordinates/issues/27) covers frame traits, tuple compatibility, local shortcuts and compile-time proofs for algebraic conversions. Lookup tables need runtime tests.
 - [#28 Multi-file interpolation](https://github.com/nholthaus/coordinates/issues/28), [#29 EGM2008 height conversion](https://github.com/nholthaus/coordinates/issues/29) and [#30 a second regional product](https://github.com/nholthaus/coordinates/issues/30) extend the [single-grid reader](geotiff.md). Native EGM2008 samples are available now. Conversion requiring a missing model returns an error.
 - [#31 Motion validation](https://github.com/nholthaus/coordinates/issues/31) compares multiyear predictions at unseen stations before choosing a default.
+- [#33 Local velocity axes](https://github.com/nholthaus/coordinates/issues/33) and [#34 Observer identity](https://github.com/nholthaus/coordinates/issues/34) track runtime consistency checks. Follow the [caller checks](../README.md#upgrading-to-200) for local motion and relative geometry.
+- [#35 Near-antipodal routes](https://github.com/nholthaus/coordinates/issues/35) tracks a robust ellipsoidal inverse. Check `usedSphericalFallback()` before relying on the ellipsoidal interpretation of a result.
 
 For a local header check, configure with `-DCMAKE_VERIFY_INTERFACE_HEADER_SETS=ON` and build the `coordinates_verify_interface_header_sets` target.

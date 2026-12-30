@@ -150,6 +150,19 @@ a copy and `station.propagate(v, epoch)` to update the station. Check any calls 
 previously discarded the return value. See the [changelog](CHANGELOG.md) for changes
 to height references, named quantities and observer-relative geometry.
 
+Three checks remain with the caller.
+
+- Pass `site.transportRate(v)` a velocity expressed in **that site's** north,
+  east and down axes at the observation date. A velocity anchored elsewhere
+  can have the same C++ type and point in the opposite direction.
+- Compare relative positions and rays only within the same observer pose
+  and date. For two different observers, use the Earth-fixed results of
+  `position()` and `ray()` or express both relative to one observer.
+- Near opposite sides of Earth, use `const auto path = a.inverseTo(b);`
+  and check `path.usedSphericalFallback()`. When true, the distance can
+  differ from an ellipsoidal result by tens of kilometres. The distance
+  and bearing shortcuts return the value alone.
+
 ---
 
 ## Background
