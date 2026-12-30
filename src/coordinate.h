@@ -64,6 +64,20 @@
 
 inline namespace coordinates
 {
+	inline namespace traits
+	{
+		namespace detail
+		{
+			template<class V, class Frame>
+			concept displacement_for = is_vector<V> && is_cartesian_frame<Frame> &&
+			        std::same_as<typename vector_traits<V>::reference_frame, Frame> &&
+			        units::Length<std::tuple_element_t<0, typename vector_traits<V>::tuple_type>> &&
+			        units::Length<std::tuple_element_t<1, typename vector_traits<V>::tuple_type>> &&
+			        units::Length<std::tuple_element_t<2, typename vector_traits<V>::tuple_type>> &&
+			        requires(const V& v) { v.frameData(); };
+		}
+	}
+
 	//	----------------------------------------------------------------------------
 	//	CLASS		Coordinate
 	//  ----------------------------------------------------------------------------
@@ -325,6 +339,20 @@ inline namespace coordinates
 			convert(point, *this);
 		}
 
+		/// ECEF displacements have global axes. For every other frame, check the basis
+		/// and date before interpreting the components, including those of a rigid mount.
+		template<class V>
+		[[nodiscard]] constexpr auto displacementComponents(const V& v) const
+		{
+			if constexpr (!std::same_as<Frame, coordinateFrames::ECEFFrame<datum_type>>)
+				requireSameFrameData(m_frameData, v.frameData(), "Coordinate and displacement frames differ");
+			// The legacy ECEF tuple converts to metres. Its axis accessors retain the stored unit.
+			if constexpr (requires { v.x(); v.y(); v.z(); })
+				return std::tuple(v.x(), v.y(), v.z());
+			else
+				return v.vector();
+		}
+
 		/// The components of `p` expressed in THIS coordinate's frame. For a local frame with a different
 		/// origin, `p` is re-projected into this coordinate's origin first; otherwise its tuple is returned
 		/// as-is. Used by the same-frame `operator+=`/`-=` so anchored-point arithmetic is origin-correct.
@@ -433,61 +461,24 @@ inline namespace coordinates
 		//		ARITHMETIC (Cartesian frames)
 		//////////////////////////////////////////////////////////////////////////
 
-		/// Add a vector's components to this point.
-		template<class Vector>
-		    requires(traits::is_vector<Vector> && requires(const Vector& v) { v.x(); v.y(); v.z(); })
-		constexpr Coordinate& operator+=(const Vector& v)
+		/// Move by a displacement in this frame. Local components also require the same origin and date.
+		template<traits::detail::displacement_for<Frame> V>
+		constexpr Coordinate& operator+=(const V& displacement)
 		{
-			std::get<0>(m_point) = std::get<0>(m_point) + v.x();
-			std::get<1>(m_point) = std::get<1>(m_point) + v.y();
-			std::get<2>(m_point) = std::get<2>(m_point) + v.z();
+			const auto [x, y, z] = displacementComponents(displacement);
+			std::get<0>(m_point) += x;
+			std::get<1>(m_point) += y;
+			std::get<2>(m_point) += z;
 			return *this;
 		}
 
-		/// Subtract a vector's components from this point.
-		template<class Vector>
-		    requires(traits::is_vector<Vector> && requires(const Vector& v) { v.x(); v.y(); v.z(); })
-		constexpr Coordinate& operator-=(const Vector& v)
+		template<traits::detail::displacement_for<Frame> V>
+		constexpr Coordinate& operator-=(const V& displacement)
 		{
-			std::get<0>(m_point) = std::get<0>(m_point) - v.x();
-			std::get<1>(m_point) = std::get<1>(m_point) - v.y();
-			std::get<2>(m_point) = std::get<2>(m_point) - v.z();
-			return *this;
-		}
-
-		/// Add a same-frame anchored (local) vector's components to this point, requiring the vector share
-		/// this point's frame data (origin/date). A frame mismatch is a logic error: it asserts and throws.
-		template<class Vector>
-		    requires(traits::is_local_frame<Frame> && traits::is_vector<Vector>
-		             && std::same_as<typename traits::point_traits<Vector>::reference_frame, Frame>
-		             && requires(const Vector& v) { v.vector(); v.frameData(); })
-		constexpr Coordinate& operator+=(const Vector& v)
-		{
-			assert(m_frameData == v.frameData());
-			if (m_frameData != v.frameData())
-				throw std::logic_error("Coordinate frame mismatch in operator+= (anchored vector)");
-			const auto& o        = v.vector();
-			std::get<0>(m_point) = std::get<0>(m_point) + std::get<0>(o);
-			std::get<1>(m_point) = std::get<1>(m_point) + std::get<1>(o);
-			std::get<2>(m_point) = std::get<2>(m_point) + std::get<2>(o);
-			return *this;
-		}
-
-		/// Subtract a same-frame anchored (local) vector's components from this point, requiring the vector
-		/// share this point's frame data. A frame mismatch is a logic error: it asserts and throws.
-		template<class Vector>
-		    requires(traits::is_local_frame<Frame> && traits::is_vector<Vector>
-		             && std::same_as<typename traits::point_traits<Vector>::reference_frame, Frame>
-		             && requires(const Vector& v) { v.vector(); v.frameData(); })
-		constexpr Coordinate& operator-=(const Vector& v)
-		{
-			assert(m_frameData == v.frameData());
-			if (m_frameData != v.frameData())
-				throw std::logic_error("Coordinate frame mismatch in operator-= (anchored vector)");
-			const auto& o        = v.vector();
-			std::get<0>(m_point) = std::get<0>(m_point) - std::get<0>(o);
-			std::get<1>(m_point) = std::get<1>(m_point) - std::get<1>(o);
-			std::get<2>(m_point) = std::get<2>(m_point) - std::get<2>(o);
+			const auto [x, y, z] = displacementComponents(displacement);
+			std::get<0>(m_point) -= x;
+			std::get<1>(m_point) -= y;
+			std::get<2>(m_point) -= z;
 			return *this;
 		}
 

@@ -343,6 +343,19 @@ inline namespace coordinates
 			return *this;
 		}
 
+		/// Axis names come from the frame. Keep the component's unit and representation.
+		[[nodiscard]] constexpr Unit x() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.x(); }
+		[[nodiscard]] constexpr Unit y() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.y(); }
+		[[nodiscard]] constexpr Unit z() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.z(); }
+
+		[[nodiscard]] constexpr Unit east() const requires std::same_as<Frame, ENUFrame<datum_type>> { return m_vector.x(); }
+		[[nodiscard]] constexpr Unit north() const requires std::same_as<Frame, ENUFrame<datum_type>> { return m_vector.y(); }
+		[[nodiscard]] constexpr Unit up() const requires std::same_as<Frame, ENUFrame<datum_type>> { return m_vector.z(); }
+
+		[[nodiscard]] constexpr Unit north() const requires std::same_as<Frame, NEDFrame<datum_type>> { return m_vector.x(); }
+		[[nodiscard]] constexpr Unit east() const requires std::same_as<Frame, NEDFrame<datum_type>> { return m_vector.y(); }
+		[[nodiscard]] constexpr Unit down() const requires std::same_as<Frame, NEDFrame<datum_type>> { return m_vector.z(); }
+
 		/// The underlying frame-agnostic algebra vector (for direct `Vector3` use, incl. Eigen interop).
 		[[nodiscard]] constexpr const storage_type& components() const { return m_vector; }
 
@@ -385,6 +398,19 @@ inline namespace coordinates
 	//======================================================
 	//	FREE OPERATORS
 	//======================================================
+
+	/// The position supplies the frame and the result's storage units.
+	template<traits::is_cartesian_frame Frame, class Tuple, class Data, units::Length Unit>
+	[[nodiscard]] constexpr auto operator+(Coordinate<Frame, Tuple, Data> point, const Vector<Frame, Unit>& delta)
+	{
+		return point += delta;
+	}
+
+	template<traits::is_cartesian_frame Frame, class Tuple, class Data, units::Length Unit>
+	[[nodiscard]] constexpr auto operator-(Coordinate<Frame, Tuple, Data> point, const Vector<Frame, Unit>& delta)
+	{
+		return point -= delta;
+	}
 
 	/// The sum of two same-frame vectors.
 	template<class Frame, class Unit>
