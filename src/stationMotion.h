@@ -42,6 +42,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <vector>
 
 #include "kinematics.h"
@@ -100,6 +101,15 @@ inline namespace coordinates
 			return VelocityVector<Local>(east, north, meters_per_second<>(0), position, position.date());
 		}
 	};
+
+	/// Resolve east and north once at the starting station, then advance along that ECEF velocity.
+	template<motion_detail::local_axes P, std::same_as<HorizontalVelocity> V, std::same_as<years<>> Epoch>
+	[[nodiscard]] P propagate(const P& position, const V& velocity, Epoch epoch)
+	{
+		if (position.x().raw() == 0 && position.y().raw() == 0 && position.z().raw() == 0)
+			throw std::invalid_argument("No local axes at the Earth's centre");
+		return propagate(position, velocity.at(position), epoch);
+	}
 
 	struct HorizontalFit
 	{

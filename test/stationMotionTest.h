@@ -54,9 +54,9 @@ inline namespace coordinates
 		using Span     = units::time::julian_years<>;
 		using Sample   = HorizontalSample<Position>;
 
-		template<class V, class Epoch>
-		static constexpr bool canPropagate = requires(Position p, V v, Epoch t) {
-			{ propagate(p, v, t) } -> std::same_as<Position>;
+		template<class V, class Epoch, class P = Position>
+		static constexpr bool canPropagate = requires(P p, V v, Epoch t) {
+			{ propagate(p, v, t) } -> std::same_as<P>;
 		};
 
 		template<class V>
@@ -91,12 +91,30 @@ inline namespace coordinates
 		using Bare  = Coordinate<ECEFFrame<horizontalDatums::ITRF2014>, CartesianTuple>;
 		static_assert(canUseLocalAxes<Position> && !canUseLocalAxes<Bare>);
 		static_assert(canPropagate<Velocity, Epoch> && canFit<Velocity>);
+		static_assert(canPropagate<HorizontalVelocity, Epoch>);
+		static_assert(!canPropagate<HorizontalVelocity, Epoch, Bare>);
+		static_assert(!canPropagate<HorizontalVelocity, Span> && !canPropagate<HorizontalVelocity, double>);
 		static_assert(!canPropagate<Other, Epoch>);
 		static_assert(!canFit<Other>);
 		using Local = VelocityVector<ENUFrame<datums::ITRS2014>>;
 		static_assert(!canPropagate<Local, Epoch> && !canFit<Local>);
 		static_assert(!canPropagate<Vector<Frame>, Epoch> && !canFit<Vector<Frame>>);
 		static_assert(!canPropagate<Velocity, Span> && !canPropagate<Velocity, double>);
+	}
+
+	TEST_F(StationMotionTest, propagatesHorizontalVelocityAtTheStartingStation)
+	{
+		// At 90 degrees east on the equator, east is -X and north is +Z.
+		const Position           start(0_m, 6378137_m, 0_m, 2020.5_yr);
+		const HorizontalVelocity drift{20_mm / Span(1), -10_mm / Span(1)};
+		const auto               later = propagate(start, drift, 2022_yr);
+		EXPECT_UNITS_NEAR(-30_mm, later.x(), 1.0e-12_m);
+		EXPECT_UNITS_EQ(start.y(), later.y());
+		EXPECT_UNITS_NEAR(-15_mm, later.z(), 1.0e-12_m);
+		EXPECT_UNITS_EQ(2022_yr, later.date());
+		EXPECT_EQ(propagate(start, drift.at(start), 2022_yr).point(), later.point());
+		EXPECT_EQ(start.point(), propagate(start, HorizontalVelocity{}, 2022_yr).point());
+		EXPECT_THROW((void)propagate(Position{}, drift, 2022_yr), std::invalid_argument);
 	}
 
 	TEST_F(StationMotionTest, propagatesOverJulianYearsAndRetainsFrameData)
