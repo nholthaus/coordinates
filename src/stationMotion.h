@@ -244,7 +244,7 @@ inline namespace coordinates
 		x.clear();
 		for (const auto& p : observations)
 		{
-			x.emplace_back(std::hypot((p.east - e0).raw(), (p.north - n0).raw()));
+			x.push_back(units::hypot(p.east - e0, p.north - n0));
 			if (!std::isfinite(x.back().raw()))
 				return std::nullopt;
 		}
@@ -322,8 +322,8 @@ inline namespace coordinates
 			double             mass = 0;
 			for (const auto& [v, weight] : neighbors)
 			{
-				const double error = std::hypot((v.east - estimate.east).raw(), (v.north - estimate.north).raw());
-				const double w     = weight / std::max(1.0, error / threshold.raw());
+				const auto   error = units::hypot(v.east - estimate.east, v.north - estimate.north);
+				const double w     = weight / std::max(1.0, (error / threshold).raw());
 				sum.east += v.east * w;
 				sum.north += v.north * w;
 				mass += w;

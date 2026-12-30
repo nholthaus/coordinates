@@ -266,6 +266,57 @@ inline namespace coordinates
 		EXPECT_THROW((void) rebase(rover, later, after), std::invalid_argument);
 		EXPECT_THROW((void) rebase(rover, before, later), std::invalid_argument);
 	}
+
+	TEST_F(ReconciliationTest, separatesBaseRevisionFromTenYearsOfStationMotion)
+	{
+		// Synthetic equatorial site. The base log supplies the correction independently
+		// of the rover observations. In these axes east is +Y and north is +Z.
+		const SurveyPoint reference{origin, 2010_yr};
+		const SurveyPoint oldBase{Position(6378137_m, 400_m, -300_m), 2020_yr};
+		const SurveyPoint newBase{Position(6378137_m, 399.991_m, -299.988_m), 2020_yr};
+		const SurveyPoint raw{Position(6378137_m, 37_mm, -33_mm), 2020_yr};
+		const SurveyPoint adjusted{Position(6378137_m, 28_mm, -21_mm), 2020_yr};
+		const auto        year = units::time::julian_years<>(1);
+		const Model       model{VelocityVector<Position::reference_frame>(0_mps, 2.4_mm / year, -1.8_mm / year)};
+
+		// Only the raw export needs the base revision. Comparing the two versions
+		// at the same epoch requires no motion model.
+		const auto revised = rebase(raw, oldBase, newBase);
+		EXPECT_UNITS_NEAR(0_m, reconcile(revised, adjusted, OutsideCoverage{}).distance(), 1.0e-9_m);
+		EXPECT_THROW((void) reconcile(reference, revised, OutsideCoverage{}), std::out_of_range);
+		const auto result = reconcile(reference, revised, model);
+		ASSERT_TRUE(result.motion.has_value());
+		EXPECT_UNITS_NEAR(24_mm, result.motion->east, 1.0e-9_m);
+		EXPECT_UNITS_NEAR(-18_mm, result.motion->north, 1.0e-9_m);
+		EXPECT_UNITS_NEAR(4_mm, result.east, 1.0e-9_m);
+		EXPECT_UNITS_NEAR(-3_mm, result.north, 1.0e-9_m);
+		EXPECT_UNITS_NEAR(5_mm, result.horizontal(), 1.0e-9_m);
+
+		// A second correction would move an already adjusted export the wrong way.
+		const auto twice = reconcile(reference, rebase(adjusted, oldBase, newBase), model);
+		EXPECT_UNITS_NEAR(-5_mm, twice.east, 1.0e-9_m);
+		EXPECT_UNITS_NEAR(9_mm, twice.north, 1.0e-9_m);
+	}
+
+	TEST_F(ReconciliationTest, sharedBaseErrorCancelsBetweenRepeatsButChangesIndependentResiduals)
+	{
+		const SurveyPoint control{origin, 2010_yr};
+		const SurveyPoint before{Position(6378137.012_m, -10.016_m, 20_m), 2010_yr};
+		const SurveyPoint after{Position(6378137_m, -10_m, 20_m), 2010_yr};
+		const SurveyPoint first{Position(6378137.012_m, -16_mm, 0_m), 2010_yr};
+		const SurveyPoint second{Position(6378137.012_m, -13_mm, 4_mm), 2010_yr};
+		const auto        a = rebase(first, before, after);
+		const auto        b = rebase(second, before, after);
+
+		// Both baselines inherit the same 20 mm error. Their 5 mm separation
+		// survives the correction, even though the first now agrees with control.
+		EXPECT_UNITS_NEAR(5_mm, reconcile(first, second).distance(), 1.0e-9_m);
+		EXPECT_UNITS_NEAR(5_mm, reconcile(a, b).distance(), 1.0e-9_m);
+		EXPECT_UNITS_NEAR(20_mm, reconcile(control, first).distance(), 1.0e-9_m);
+		EXPECT_UNITS_NEAR(0_m, reconcile(control, a).distance(), 1.0e-9_m);
+		EXPECT_UNITS_NEAR(3_mm, reconcile(control, b).east, 1.0e-9_m);
+		EXPECT_UNITS_NEAR(4_mm, reconcile(control, b).north, 1.0e-9_m);
+	}
 }    // namespace coordinates
 
 #endif    // reconciliationTest_h
