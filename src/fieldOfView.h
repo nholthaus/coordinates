@@ -45,6 +45,9 @@
 //------------------------
 
 #include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <tuple>
 
 #include <units.h>
 
@@ -114,19 +117,7 @@ inline namespace coordinates
 				return false;
 			dx /= dn; dy /= dn; dz /= dn;
 
-			// A stable "up hint" not parallel to the boresight: body down (+z) unless the boresight is nearly
-			// vertical, in which case body forward (+x).
-			double ux = 0.0, uy = 0.0, uz = 1.0;
-			if (std::abs(bz) > 0.9)
-			{
-				ux = 1.0; uy = 0.0; uz = 0.0;
-			}
-			// right = forward x up_hint
-			double rx = by * uz - bz * uy, ry = bz * ux - bx * uz, rz = bx * uy - by * ux;
-			const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
-			rx /= rn; ry /= rn; rz /= rn;
-			// up = right x forward
-			const double upx = ry * bz - rz * by, upy = rz * bx - rx * bz, upz = rx * by - ry * bx;
+			const auto [rx, ry, rz, upx, upy, upz] = axes();
 
 			const double fwd   = dx * bx + dy * by + dz * bz;      // component along boresight
 			const double right = dx * rx + dy * ry + dz * rz;      // component to the right
@@ -153,7 +144,59 @@ inline namespace coordinates
 			return contains(viewerPose.inverse().rotateDirection(lookWorld));
 		}
 
+		/// Visit body directions on a rectangular angular grid, including the centre and edges.
+		/// Each half-span is divided evenly into intervals no wider than spacing.
+		template<class Visitor>
+		void forEachDirection(degrees<> spacing, Visitor&& visit) const
+		{
+			const auto steps = [spacing](degrees<> half) {
+				if (!(half >= 0_deg && half < 90_deg && spacing > 0_deg && std::isfinite(spacing.value())))
+					throw std::invalid_argument("FieldOfView needs positive spacing and half-angles in [0,90) degrees");
+				const auto count = std::ceil(half.value() / spacing.value());
+				if (count >= std::numeric_limits<int>::max())
+					throw std::length_error("Too many field of view samples");
+				return static_cast<int>(count);
+			};
+			const auto width  = steps(m_horizontalHalfAngle);
+			const auto height = steps(m_verticalHalfAngle);
+			const double dx = width  ? radians<>(m_horizontalHalfAngle).value() / width : 0.0;
+			const double dy = height ? radians<>(m_verticalHalfAngle).value() / height : 0.0;
+			const auto [rx, ry, rz, ux, uy, uz] = axes();
+			const auto& [x, y, z] = m_boresight;
+			for (int row = -height; row <= height; ++row)
+			{
+				const double up = std::tan(row * dy);
+				for (int col = -width; col <= width; ++col)
+				{
+					const double right = std::tan(col * dx);
+					visit(CartesianTuple(x + meters<>(right * rx + up * ux),
+					                     y + meters<>(right * ry + up * uy),
+					                     z + meters<>(right * rz + up * uz)));
+				}
+			}
+		}
+
 	private:
+		// Use the same boresight basis for containment and sampling.
+		[[nodiscard]] std::tuple<double, double, double, double, double, double> axes() const
+		{
+			const double bx = std::get<0>(m_boresight).value(), by = std::get<1>(m_boresight).value(), bz = std::get<2>(m_boresight).value();
+			// A stable "up hint" not parallel to the boresight: body down (+z) unless the boresight is nearly
+			// vertical, in which case body forward (+x).
+			double ux = 0.0, uy = 0.0, uz = 1.0;
+			if (std::abs(bz) > 0.9)
+			{
+				ux = 1.0; uy = 0.0; uz = 0.0;
+			}
+			// right = forward x up_hint
+			double rx = by * uz - bz * uy, ry = bz * ux - bx * uz, rz = bx * uy - by * ux;
+			const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+			rx /= rn; ry /= rn; rz /= rn;
+			// up = right x forward
+			const double upx = ry * bz - rz * by, upy = rz * bx - rx * bz, upz = rx * by - ry * bx;
+			return {rx, ry, rz, upx, upy, upz};
+		}
+
 		//	----------------------------------------------------------------------------
 		//	FUNCTION: normalized [static, private]
 		//  ----------------------------------------------------------------------------

@@ -122,6 +122,22 @@ inline namespace coordinates
 		EXPECT_FALSE(fov.contains(pose, CartesianTuple(1.0_m, 0.0_m, 0.0_m)));    // world +x is 90 deg off
 	}
 
+	TEST_F(FieldOfViewTest, angularGridIncludesBoresightAndEdges)
+	{
+		// A vertical boresight uses body x for the up axis. Only the 5 degree half-span is subdivided.
+		const FieldOfView view(CartesianTuple(0_m, 0_m, 1_m), 5_deg, 0_deg);
+		int count = 0;
+		view.forEachDirection(3_deg, [&](const CartesianTuple& point) {
+			const auto& [x, y, z] = point;
+			EXPECT_DOUBLE_EQ(0, x.value());
+			EXPECT_NEAR((count - 2) * 2.5, std::atan2(y.value(), z.value()) * 180.0 / std::numbers::pi, 1e-10);
+			++count;
+		});
+		EXPECT_EQ(5, count);
+		const FieldOfView invalid(90_deg, 0_deg);
+		EXPECT_THROW(invalid.forEachDirection(1_deg, [](const auto&) {}), std::invalid_argument);
+	}
+
 	// The look vector is target - viewer position: a viewer offset from the origin still aims correctly.
 	TEST_F(FieldOfViewTest, worldTargetPoint)
 	{

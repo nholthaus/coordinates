@@ -39,6 +39,62 @@
 
 inline namespace coordinates
 {
+	namespace terrainDetail
+	{
+		/**
+		 * @brief Resolve an ECEF direction into the observer's local azimuth and elevation.
+		 *
+		 * Rotates the direction into the observer's ENU frame and takes azimuth = atan2(east, north)
+		 * (0=North, 90=East) and elevation = atan2(up, hypot(east, north)) (0=level, +90=up).
+		 *
+		 * @param[in] directionECEF the direction in ECEF meters (magnitude irrelevant).
+		 * @return the (azimuth, elevation) look-angle at the observer.
+		 */
+		template<class T, class Datum>
+		[[nodiscard]] std::pair<degrees<T>, degrees<T>> lookAngles(const PositionGeodetic<Datum>& observer,
+		                                                        const CartesianTuple& directionECEF)
+		{
+			const T dx = std::get<0>(directionECEF).value();
+			const T dy = std::get<1>(directionECEF).value();
+			const T dz = std::get<2>(directionECEF).value();
+
+			const radians<T> lat = observer.latitude().template to<radians<T>>();
+			const radians<T> lon = observer.longitude().template to<radians<T>>();
+
+			const T sLat = sin(lat).value(), cLat = cos(lat).value();
+			const T sLon = sin(lon).value(), cLon = cos(lon).value();
+
+			const T east  = (-sLon) * dx + (cLon) *dy;
+			const T north = (-sLat * cLon) * dx + (-sLat * sLon) * dy + (cLat) *dz;
+			const T up    = (cLat * cLon) * dx + (cLat * sLon) * dy + (sLat) *dz;
+
+			const degrees<T> azimuth   = radians<T>(std::atan2(east, north));
+			const degrees<T> elevation = radians<T>(std::atan2(up, std::hypot(east, north)));
+			return {azimuth, elevation};
+		}
+	}
+
+	/// A sampled ray in local geodetic angles. An empty range means no hit through the search limit.
+	struct TerrainMaskSample
+	{
+		angles::Azimuth azimuth;
+		angles::Elevation elevation;
+		TerrainResult<std::optional<ranges::Euclidean>> range;
+	};
+
+	/// First decisive test along a sightline. A missing terrain sample is a TerrainError.
+	enum class Visibility { Clear, OutsideFieldOfView, BlockedByEllipsoid, BlockedByTerrain };
+
+	/// A terrain obstruction is the first sampled crossing after refinement. Its slant range is
+	/// the ECEF chord, available when both endpoint heights can be expressed on the ellipsoid.
+	template<class Datum>
+	struct Sightline
+	{
+		Visibility status;
+		std::optional<PositionGeodetic<Datum>> obstruction{};
+		std::optional<ranges::Euclidean>       slantRange{};
+	};
+
 	/**
 	 * @brief Options controlling terrain LOS and viewshed generation.
 	 */
@@ -235,6 +291,29 @@ inline namespace coordinates
 		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
 		[[nodiscard]] TerrainResult<bool> tryLineOfSightTerrain(const Point& target) const
 		{
+			const auto result = trace_(target, nullptr);
+			if (!result)
+				return std::unexpected(result.error());
+			return *result == Visibility::Clear;
+		}
+
+		/// Explain a sightline without repeating the terrain search.
+		template<class Point>
+		    requires(traits::is_point<Point> && traits::is_convertible_point<Point, PositionGeodetic<Datum>>)
+		[[nodiscard]] TerrainResult<Sightline<Datum>> visibility(const Point& target) const
+		{
+			Sightline<Datum> result{};
+			const auto status = trace_(target, &result);
+			if (!status)
+				return std::unexpected(status.error());
+			result.status = *status;
+			return result;
+		}
+
+	private:
+		template<class Point>
+		[[nodiscard]] TerrainResult<Visibility> trace_(const Point& target, Sightline<Datum>* details) const
+		{
 			const auto converted = position_(target);
 			if (!converted)
 				return std::unexpected(converted.error());
@@ -246,14 +325,14 @@ inline namespace coordinates
 				if constexpr (!terrainDetail::hasCorrection<Vertical>)
 					return std::unexpected(TerrainError::ConversionUnavailable);
 				else if (!lineOfSightEllipsoid(tgt))
-					return false;
+					return Visibility::BlockedByEllipsoid;
 			}
 
 			const auto path = coordinates::geodesicInverse(m_observerGeodetic, tgt);
 			const auto r    = path.distance().template to<meters<T>>();
 			// A vertical sightline has no intervening surface track to sample.
 			if (r <= meters<T>{0})
-				return true;
+				return Visibility::Clear;
 
 			// Aim through the target using the very same height model as the terrain samples.
 			// A chord elevation from ECEF would include curvature even in flat mode.
@@ -270,12 +349,21 @@ inline namespace coordinates
 			const auto& hit = *result;
 			// Allow 25 cm for refinement of a target sitting on the ground.
 			if (hit && hit->range.value() < r.value() - static_cast<T>(0.25))
-				return false;
+			{
+				if (details)
+				{
+					details->obstruction = hit->hit;
+					if constexpr (terrainDetail::hasCorrection<Vertical>)
+						details->slantRange = m_observerGeodetic.slantRangeTo(hit->hit);
+				}
+				return Visibility::BlockedByTerrain;
+			}
 			if (r > m_opt.maxRange)
 				return std::unexpected(TerrainError::RangeLimit);
-			return true;
+			return Visibility::Clear;
 		}
 
+	public:
 		//----------------------------------
 		//  FLAVOR 3: TERRAIN INTERSECTION (RAY CAST)
 		//----------------------------------
@@ -354,7 +442,7 @@ inline namespace coordinates
 			if (!origin)
 				return std::unexpected(origin.error());
 			atOrigin.m_observerGeodetic = *origin;
-			const auto [azimuth, elevation] = atOrigin.directionToAzEl_(ray.direction().vector());
+			const auto [azimuth, elevation] = terrainDetail::lookAngles<T>(atOrigin.observer(), ray.direction().vector());
 			return atOrigin.tryTerrainIntersection(azimuth, elevation);
 		}    //----------------------------------
 		//  VIEWSHED OVERLAY IMAGE
@@ -624,35 +712,6 @@ inline namespace coordinates
 			return {east, north, up};
 		}
 
-		/**
-		 * @brief Resolve an ECEF direction into the observer's local azimuth and elevation.
-		 *
-		 * Rotates the direction into the observer's ENU frame and takes azimuth = atan2(east, north)
-		 * (0=North, 90=East) and elevation = atan2(up, hypot(east, north)) (0=level, +90=up).
-		 *
-		 * @param[in] directionECEF the direction in ECEF meters (magnitude irrelevant).
-		 * @return the (azimuth, elevation) look-angle at the observer.
-		 */
-		[[nodiscard]] std::pair<degrees<T>, degrees<T>> directionToAzEl_(const CartesianTuple& directionECEF) const
-		{
-			const T dx = std::get<0>(directionECEF).value();
-			const T dy = std::get<1>(directionECEF).value();
-			const T dz = std::get<2>(directionECEF).value();
-
-			const radians<T> lat = m_observerGeodetic.latitude().template to<radians<T>>();
-			const radians<T> lon = m_observerGeodetic.longitude().template to<radians<T>>();
-
-			const T sLat = sin(lat).value(), cLat = cos(lat).value();
-			const T sLon = sin(lon).value(), cLon = cos(lon).value();
-
-			const T east  = (-sLon) * dx + (cLon) *dy;
-			const T north = (-sLat * cLon) * dx + (-sLat * sLon) * dy + (cLat) *dz;
-			const T up    = (cLat * cLon) * dx + (cLat * sLon) * dy + (sLat) *dz;
-
-			const degrees<T> azimuth   = radians<T>(std::atan2(east, north));
-			const degrees<T> elevation = radians<T>(std::atan2(up, std::hypot(east, north)));
-			return {azimuth, elevation};
-		}
 
 		/**
 		 * @brief Compute the maximum along-surface range for an az/el ray before it hits the reference ellipsoid.

@@ -162,6 +162,100 @@ namespace
 		return options;
 	}
 
+	// The flat reference and the WGS84 ellipsoid coincide. At the equator the front
+	// of the ridge lies exactly 25 m east of the prime meridian.
+	struct LevelReference
+	{
+		using reference_ellipsoid = ellipsoids::WGS84;
+		static constexpr meters<> undulation(degrees<>, degrees<>) { return 0_m; }
+	};
+
+	struct Ridge
+	{
+		bool gap = false;
+		static constexpr double west = 25.0 / 6378137.0 * 180.0 / std::numbers::pi;
+		using Reading = Elevation<Frame, LevelReference, TerrainSurface::Ground>;
+		TerrainResult<Reading> sample(angles::Latitude lat, angles::Longitude lon) const
+		{
+			if (lon.raw() < west || lat.raw() > 0.000001)
+				return Reading{0_m};
+			if (gap || lat.raw() < -0.000001)
+				return std::unexpected(TerrainError::NoData);
+			return Reading{50_m};
+		}
+	};
+
+	TEST(Terrain, MountedVisibilityDistinguishesTheFirstDecisiveReason)
+	{
+		using Object = Entity<datums::WGS84_G1674>;
+		const auto yaw = rotation::toQuaternion(rotation::EulerAngles(90_deg, 0_deg, 0_deg));
+		Object base(ECEF(6378147_m, -5_m, 0_m), Pose(CartesianTuple(0_m, 0_m, 0_m), yaw));
+		auto& sensor = base.attach(CartesianTuple(5_m, 0_m, 0_m));
+		sensor.setFieldOfView(FieldOfView(5_deg, 5_deg));
+		const Object east(ECEF(6378147_m, 80_m, 0_m));
+		const Object ahead(ECEF(6378147_m, 15_m, 0_m));
+		const Object aside(ECEF(6378147_m, 80_m, 40_m));
+		const Object farSide(ECEF(-6378147_m, 0_m, 0_m));
+		const Terrain field{Ridge{}};
+		const Terrain missing{Ridge{true}};
+		auto options = flatOptions();
+		const auto blocked = sensor.visibility(east, field, options);
+		ASSERT_TRUE(blocked);
+		EXPECT_EQ(Visibility::BlockedByTerrain, blocked->status);
+		ASSERT_TRUE(blocked->obstruction && blocked->slantRange);
+		EXPECT_NEAR(Ridge::west, blocked->obstruction->longitude().value(), 1e-9);
+		EXPECT_NEAR(25.0, blocked->slantRange->value(), 1e-3);
+		const auto outside = sensor.visibility(aside, missing, options);
+		ASSERT_TRUE(outside);
+		EXPECT_EQ(Visibility::OutsideFieldOfView, outside->status);
+		const auto clear = sensor.visibility(ahead, field, options);
+		ASSERT_TRUE(clear);
+		EXPECT_EQ(Visibility::Clear, clear->status);
+		EXPECT_FALSE(clear->obstruction || clear->slantRange);
+		expectError(sensor.visibility(east, missing, options), TerrainError::NoData);
+		options.maxRange = 10_m;
+		expectError(sensor.visibility(east, field, options), TerrainError::RangeLimit);
+		const auto horizon = base.visibility(farSide, missing);
+		ASSERT_TRUE(horizon);
+		EXPECT_EQ(Visibility::BlockedByEllipsoid, horizon->status);
+	}
+
+	TEST(Terrain, TerrainMaskPreservesEachRayAndItsLocalAngles)
+	{
+		Entity<datums::WGS84_G1674> sensor(ECEF(6378147_m, 0_m, 0_m));
+		const Terrain field{Ridge{}};
+		EXPECT_THROW((void)sensor.terrainMask(field, 5_deg), std::logic_error);
+		sensor.setFieldOfView(FieldOfView(CartesianTuple(0_m, 1_m, 0_m), 4_deg, 5_deg));
+		EXPECT_THROW((void)sensor.terrainMask(field, 0_deg), std::invalid_argument);
+		const auto mask = sensor.terrainMask(field, 5_deg, flatOptions());
+		static_assert(std::same_as<decltype(mask[0].azimuth), angles::Azimuth>);
+		static_assert(std::same_as<decltype(mask[0].elevation), angles::Elevation>);
+		static_assert(std::same_as<decltype(mask[0].range), TerrainResult<std::optional<ranges::Euclidean>>>);
+		ASSERT_EQ(9u, mask.size());
+		EXPECT_NEAR(95.0, mask[1].azimuth.value(), 1e-9);
+		EXPECT_NEAR(85.0, mask[7].azimuth.value(), 1e-9);
+		EXPECT_NEAR(-4.0, mask[3].elevation.value(), 1e-9);
+		EXPECT_NEAR(4.0, mask[5].elevation.value(), 1e-9);
+		EXPECT_NEAR(90.0, mask[4].azimuth.value(), 1e-9);
+		EXPECT_NEAR(0.0, mask[4].elevation.value(), 1e-9);
+		for (const auto& sample : mask)
+		{
+			if (sample.azimuth.value() > 91.0)
+				expectError(sample.range, TerrainError::NoData);
+			else if (sample.azimuth.value() < 89.0)
+			{
+				ASSERT_TRUE(sample.range);
+				EXPECT_FALSE(*sample.range);
+			}
+			else
+			{
+				ASSERT_TRUE(sample.range && *sample.range);
+				const double elevation = sample.elevation.to<units::angle::radians<>>().value();
+				EXPECT_NEAR(25.0 / std::cos(elevation), (**sample.range).value(), 1e-3);
+			}
+		}
+	}
+
 	TEST(Terrain, CoverageIsRequiredDuringSearchAndRefinement)
 	{
 		const SeaLevel site(0_deg, 0_deg, 20_m);

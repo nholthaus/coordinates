@@ -336,6 +336,53 @@ inline namespace coordinates
 			return Ray<frame_type>::fromPose(pose(relativeTo), CartesianTuple(1.0_m, 0.0_m, 0.0_m));
 		}
 
+#if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+		/// Explain visibility using a selected terrain source. A failed lookup leaves the answer unresolved.
+		template<is_terrain_source Source>
+		    requires std::constructible_from<LineOfSight<Datum, Terrain<Source>>, position_type, Terrain<Source>>
+		[[nodiscard]] TerrainResult<Sightline<Datum>> visibility(const Entity& other, const Terrain<Source>& terrain,
+		                                                       const LineOfSightOptions& options = {}) const
+		{
+			const auto target = other.position();
+			if (m_fieldOfView && !m_fieldOfView->contains(pose(), target.point()))
+				return Sightline<Datum>{Visibility::OutsideFieldOfView};
+			if constexpr (!terrainDetail::hasCorrection<typename Datum::vertical_datum>)
+				return std::unexpected(TerrainError::ConversionUnavailable);
+			else
+				return LineOfSight<Datum, Terrain<Source>>(position(), terrain, options).visibility(target);
+		}
+
+		/// Sample the mounted field of view. Each ray retains its own hit, miss or terrain error.
+		template<is_terrain_source Source>
+		    requires std::constructible_from<LineOfSight<Datum, Terrain<Source>>, position_type, Terrain<Source>>
+		[[nodiscard]] std::vector<TerrainMaskSample> terrainMask(const Terrain<Source>& terrain, degrees<> spacing,
+		                                                        const LineOfSightOptions& options = {}) const
+		{
+			if (!m_fieldOfView)
+				throw std::logic_error("A terrain mask requires a field of view");
+
+			const LineOfSight<Datum, Terrain<Source>> los(position(), terrain, options);
+			const auto world = pose();
+			std::vector<TerrainMaskSample> samples;
+			m_fieldOfView->forEachDirection(spacing, [&](const CartesianTuple& body) {
+				const auto [az, el] = terrainDetail::lookAngles<double>(los.observer(), world.rotateDirection(body));
+				const auto hit = los.tryTerrainIntersection(az, el);
+				TerrainResult<std::optional<ranges::Euclidean>> range;
+				if (!hit)
+					range = std::unexpected(hit.error());
+				else if (*hit)
+				{
+					if constexpr (terrainDetail::hasCorrection<typename Datum::vertical_datum>)
+						range = los.observer().slantRangeTo((*hit)->hit);
+					else
+						range = std::unexpected(TerrainError::ConversionUnavailable);
+				}
+				samples.push_back({wrap360(az), el, range});
+			});
+			return samples;
+		}
+#endif
+
 		/// True when this entity can see `other`: `other` has line of sight (ellipsoid, and terrain when the
 		/// line-of-sight support is built in) AND -- if this entity has a field of view -- lies within it. With
 		/// no field of view the entity is omnidirectional, so `sees` is pure line of sight.

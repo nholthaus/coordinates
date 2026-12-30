@@ -1398,6 +1398,49 @@ continue to throw their own exceptions. A viewshed leaves unresolved pixels
 gray when the base hillshade is available. The search checks samples along a
 path. It can miss narrow gaps or obstructions between them.
 
+### What blocked the view?
+
+For a mounted observer and a target expressed as `Entity` objects, ask
+for the first reason that settles the question. The observer's world pose
+includes the rotation and offset of its parent mounts.
+
+```cpp
+sensor.setFieldOfView(FieldOfView(20_deg, 10_deg));  // Half-angles
+const auto view = sensor.visibility(target, terrain);
+if (!view)
+    throw TerrainException(view.error());
+if (view->status == Visibility::BlockedByTerrain) {
+    const auto& point = *view->obstruction;  // In the observer's datum
+    const auto range = view->slantRange;     // Optional ECEF chord
+}
+
+const auto mask = sensor.terrainMask(terrain, 1_deg);
+```
+
+An absent field of view makes the target query omnidirectional. Otherwise
+`OutsideFieldOfView` ends the query before any terrain read. With default
+options, `BlockedByEllipsoid` ends it before the terrain search.
+`BlockedByTerrain` includes the first obstruction found by sampling.
+`Clear` means the checks completed without finding a blocker. A missing
+sample or insufficient search range leaves the result unresolved.
+
+The mask requires a field of view. It samples the centre and edges, dividing
+each half-angle into equal intervals up to the requested spacing. Half-angles
+must be in [0°, 90°) and spacing must be positive. Each sample reports
+local `azimuth` clockwise from north, local `elevation` above the horizon
+and a checked `range`. A measured hit carries the straight-line distance
+to that point. A successful empty range means no sampled hit before the
+ellipsoid or configured range limit. An error identifies an incomplete ray.
+
+Both calls accept a trailing `LineOfSightOptions`. The default march
+starts with 100 m steps, grows them by a factor of 1.35 up to 5 km and
+bisects the first sampled crossing up to 24 times. For finer terrain,
+choose an initial step smaller than the narrowest feature of interest
+and set `bracketGrowth = 1` to keep it fixed. DTED interpolates between
+posts with a bicubic surface. A smaller step cannot recover detail missing
+from the dataset. The geometric model includes curvature by default and
+applies no atmospheric refraction.
+
 ## DTED (Digital Terrain Elevation Data)
 
 `DTEDTiles` indexes a directory recursively for `.dt0`, `.dt1` and `.dt2` files.
