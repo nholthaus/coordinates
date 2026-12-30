@@ -63,6 +63,48 @@ namespace
 		EXPECT_NEAR(p.longitude().raw(), 97.024826294762406, 1e-8);
 	}
 
+	TEST(Navigation, LocalLegAndNorthboundRadial)
+	{
+		// GeodSolve from the start on 89.665429989009041 degrees to the
+		// midpoint, then south to the fix. RhumbSolve due east for 12 nmi.
+		const Point start(42_deg, -71_deg, 0_m), end(42_deg, -70_deg, 0_m), fix(41.9_deg, -70.5_deg, 0_m);
+		const auto  station = alongTrackDistance(fix, start, end);
+		const auto  foot    = pointAlongTrack(start, end, station);
+		const auto  hit     = radialIntercept(fix, 0_deg, start, end);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(station.raw(), 41425.145375387, 1e-5);
+		EXPECT_NEAR(crossTrackDistance(fix, start, end).raw(), 11228.1799760727, 1e-5);
+		EXPECT_NEAR(foot.latitude().raw(), 42.001088908864631, 1e-9);
+		EXPECT_NEAR(foot.longitude().raw(), -70.5, 1e-9);
+		EXPECT_NEAR(hit->latitude().raw(), 42.001088908864631, 1e-9);
+		EXPECT_NEAR(hit->longitude().raw(), -70.5, 1e-9);
+		const auto next = rhumbDestination(start, rhumbBearing(start, end), 12_nmi);
+		EXPECT_NEAR(next.longitude().raw(), -70.731758651643830, 1e-9);
+		EXPECT_TRUE(intersection(start, 62_deg, end, 310_deg));
+		EXPECT_TRUE(turnArc(start, fix, end, turnRadius(180_kts, 30_deg)));
+	}
+
+	TEST(Navigation, InterpolationRetainsExactEndpoints)
+	{
+		const Point start(42_deg, -180_deg, 300_m, 2020.0_yr), end(42_deg, -179_deg, 80_m);
+		EXPECT_EQ(pointAlongTrack(start, end, 0_m).point(), start.point());
+		EXPECT_EQ(fractionAlongTrack(start, end, 0).point(), start.point());
+		const auto last = fractionAlongTrack(start, end, 1);
+		EXPECT_EQ(last.latitude(), end.latitude());
+		EXPECT_EQ(last.longitude(), end.longitude());
+		EXPECT_EQ(last.altitude(), start.altitude());
+		EXPECT_EQ(last.date(), start.date());
+		EXPECT_EQ(fractionAlongTrack(end, start, 1).longitude(), start.longitude());
+		EXPECT_EQ(pointAlongTrack(end, start, end.distanceTo(start)).longitude(), start.longitude());
+		const Point close(42_deg, -179.99999999_deg, 0_m), same(42_deg, 180_deg, 0_m);
+		EXPECT_NEAR(rhumbDistance(start, close).raw(), 0.0008285071, 3e-9);
+		EXPECT_NEAR(alongTrackDistance(close, start, close).raw(), 0.0008285071, 1e-7);
+		EXPECT_EQ(rhumbDistance(start, same).raw(), 0);
+		EXPECT_EQ(rhumbBearing(Point(42_deg, 0_deg, 0_m), start).raw(), 90);
+		EXPECT_THROW((void) rhumbBearing(start, same), std::domain_error);
+		EXPECT_THROW((void) fractionAlongTrack(start, same, 0), std::domain_error);
+	}
+
 	TEST(Navigation, SignedPerpendicularToObliqueLeg)
 	{
 		// GeodSolve at (42,170) on azimuth 63, stations -230000 and 540000.

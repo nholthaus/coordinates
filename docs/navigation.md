@@ -1,22 +1,31 @@
 # Route geometry
 
-Include `<navigation.h>` and pass geodetic positions of the same type. Work in one datum and coordinate epoch. The horizontal calculations ignore altitude. A new position keeps the origin’s altitude and frame data.
+How far off course is a fix, and where is the nearest point on the track? In this example both endpoints lie at 42° N. The fix lies south of the track.
 
 ```cpp
-const auto halfway = fractionAlongTrack(start, end, 0.5);
+#include <navigation.h>
+using namespace units::literals;
+using Point = PositionGeodetic<datums::WGS84_G1674>;
+
+const Point start(42_deg, -71_deg, 0_m);
+const Point end(42_deg, -70_deg, 0_m);
+const Point fix(41.9_deg, -70.5_deg, 0_m);
+
 const auto station = alongTrackDistance(fix, start, end);
 const auto offset  = crossTrackDistance(fix, start, end);
 const auto foot    = pointAlongTrack(start, end, station);
 ```
 
-The track follows the ellipsoid geodesic from start to end. A positive offset is right of the forward course. Stations before the start are negative and stations beyond the end exceed the leg length. A fraction must be in [0, 1]. A signed distance may extend the leg.
+The nearest point is 41.425 km along the geodesic. The fix is 11.228 km to its right, so its offset is positive. Stations before the start are negative and stations beyond the end exceed the leg length. For the midpoint, use `fractionAlongTrack(start, end, 0.5)`. Fractions run from 0 to 1, inclusive.
+
+Use the same geodetic type, datum and epoch throughout. Horizontal calculations ignore altitude. A waypoint keeps the starting altitude and frame data, even at the end of the leg.
 
 For a constant heading, use a rhumb line.
 
 ```cpp
-const auto course = rhumbBearing(start, end);
-const auto length = rhumbDistance(start, end);
-const auto next   = rhumbDestination(start, course, 100_km);
+const auto course      = rhumbBearing(start, end);
+const auto rhumbLength = rhumbDistance(start, end);
+const auto next        = rhumbDestination(start, course, 12_nmi);
 ```
 
 Both paths return surface lengths tagged `ranges::Geodesic`. A rhumb length belongs to the constant-course path. Its value can exceed the shortest geodesic distance. The inverse uses the shorter longitude span, choosing east on an exact half-turn. Course is clockwise from north. The direct calculation requires a nonnegative distance and wraps longitude at the date line.
@@ -24,12 +33,12 @@ Both paths return surface lengths tagged `ranges::Geodesic`. A rhumb length belo
 ## Crossings and turns
 
 ```cpp
-const auto crossing = intersection(a, 62_deg, b, 310_deg);
-const auto hit      = radialIntercept(fix, 45_deg, start, end);
-const auto arc      = turnArc(start, fix, end, turnRadius(100_mps, 30_deg));
+const auto crossing = intersection(start, 62_deg, end, 310_deg);
+const auto hit      = radialIntercept(fix, 0_deg, start, end);
+const auto arc      = turnArc(start, fix, end, turnRadius(180_kts, 30_deg));
 ```
 
-`intersection` looks forward along both geodesics. `radialIntercept` requires the point on the forward radial to fall between the leg endpoints, inclusive. The resulting point inherits its altitude and frame data from `a` or the leg’s `start`, respectively. An empty optional means there is no resolved local crossing.
+`intersection` looks forward along both geodesics. `radialIntercept` requires the point on the forward radial to fall between the leg endpoints, inclusive. Here the northbound radial meets the leg at the same point as `foot`. Both crossings inherit altitude and frame data from `start`. Check the optional before using the result. An empty optional means there is no resolved local crossing.
 
 `turnRadius` returns the Euclidean radius of a coordinated level turn under standard gravity. Speed must be positive and absolute bank strictly between zero and 90°. For a fly-by, `turnArc` fits a circle tangent to both legs in the azimuthal equidistant plane centered at the fix. A right turn has a positive `angle` and a left turn a negative one. The `length` is measured along that planar arc. The `entry`, `center` and `exit` positions are mapped back to the ellipsoid from the fix and retain its altitude and frame data.
 
@@ -41,6 +50,6 @@ Rhumbs use the datum ellipsoid's meridian arc and isometric latitude. Local trac
 
 The crossing solver iterates on the ellipsoid. At each trial it uses the connecting geodesic to compare the two local headings. It requires both trial distances along the rays and the separation between points to be below πb/3 in magnitude. It returns an empty optional if a trial is outside that range, the crossing is nearly parallel (absolute sine below 10⁻⁵), the segment has zero length, or the search fails to converge. The 10 µm tolerance on separation and station corrections controls iteration only.
 
-Invalid geometry raises `std::domain_error`. This includes pole inputs, an undefined course between coincident points, a rhumb reaching a pole and a zero-length geodesic leg. A rhumb or perpendicular projection that fails to converge raises `std::runtime_error`.
+At coincident points, `rhumbDistance` gives zero and `rhumbBearing` has no defined answer. Asking for that bearing raises `std::domain_error`, as do pole inputs, a rhumb reaching a pole and a zero-length leg used for interpolation, track offsets or turns. A rhumb or perpendicular projection that fails to converge raises `std::runtime_error`.
 
 The WGS84 checks in `test/suites/navigationtest.cpp` use [GeographicLib 2.5](https://github.com/geographiclib/geographiclib/tree/v2.5) [RhumbSolve](https://geographiclib.sourceforge.io/html/RhumbSolve.1.html) and [GeodSolve](https://geographiclib.sourceforge.io/html/GeodSolve.1.html) results. The oblique leg controls start at a common perpendicular foot and follow independently specified initial azimuths and signed distances. For crossings, GeodSolve starts from the known intersection in two directions. The tests send each resulting endpoint back along its reversed arrival bearing.

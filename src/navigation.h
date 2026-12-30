@@ -11,6 +11,7 @@
 #include <numbers>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 
 inline namespace coordinates
 {
@@ -156,6 +157,23 @@ inline namespace coordinates
 			return geodesicDirect(start, course.to<degrees<>>(), meters<>(distance));
 		}
 
+		// Keep the exact horizontal endpoints, including the caller's choice
+		// of +180 or -180 at the date line. The leg only changes horizontal position.
+		template<Geodetic P>
+		P waypoint(const P& start, const P& end, const GeodesicInverseResult& line, double distance)
+		{
+			if (distance == 0)
+				return start;
+			if (distance == line.distance().raw())
+			{
+				P point = end;
+				point.setAltitude(std::get<2>(start.point()));
+				point.setFrameData(start.frameData());
+				return point;
+			}
+			return advance(start, line.initialBearing(), distance).destination();
+		}
+
 		struct Offset
 		{
 			ranges::Geodesic along, across;
@@ -279,7 +297,7 @@ inline namespace coordinates
 	template<navigationDetail::Geodetic P>
 	[[nodiscard]] P pointAlongTrack(const P& start, const P& end, navigationDetail::SurfaceDistance auto length)
 	{
-		return navigationDetail::advance(start, navigationDetail::leg(start, end).initialBearing(), ranges::Geodesic(length).raw()).destination();
+		return navigationDetail::waypoint(start, end, navigationDetail::leg(start, end), ranges::Geodesic(length).raw());
 	}
 
 	/// @brief Interpolate horizontally on the segment at a fraction in [0, 1].
@@ -289,7 +307,7 @@ inline namespace coordinates
 		if (!(fraction.value() >= 0 && fraction.value() <= 1))
 			throw std::domain_error("Fraction outside the route segment");
 		const auto line = navigationDetail::leg(start, end);
-		return navigationDetail::advance(start, line.initialBearing(), line.distance().raw() * fraction.value()).destination();
+		return navigationDetail::waypoint(start, end, line, line.distance().raw() * fraction.value());
 	}
 
 	/// @brief Signed offset from a directed geodesic, positive on the right.
@@ -323,7 +341,7 @@ inline namespace coordinates
 		return navigationDetail::crossing(start, leg.initialBearing(), fix, angles::Azimuth(bearing), leg.distance().raw());
 	}
 
-	/// @brief Coordinated level-turn radius. The bank sign chooses direction and does not affect the radius.
+	/// @brief Coordinated level-turn radius. Opposite banks at the same speed give the same radius.
 	[[nodiscard]] inline ranges::Euclidean turnRadius(units::velocity::meters_per_second<> speed, degrees<> bank)
 	{
 		if (!(speed.value() > 0 && std::isfinite(speed.value()) && std::abs(bank.value()) > 0 && std::abs(bank.value()) < 90))
