@@ -73,12 +73,10 @@ inline namespace coordinates
 		}
 
 		// Calendar dates label the frame epochs independently of the physical interval.
-		template<ecef_position P, class Frame, class Unit>
-		    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
-		[[nodiscard]] constexpr P advanceStation(P position, const Vector<Frame, Unit>& velocity, julian_years<> dt, years<> epoch)
+		template<ecef_position P>
+		[[nodiscard]] constexpr P advanceStation(P position, const traits::detail::displacement_for<typename P::reference_frame> auto& delta, years<> epoch)
 		{
-			const auto [vx, vy, vz] = velocity.vector();
-			position.setPoint(position.x() + vx * dt, position.y() + vy * dt, position.z() + vz * dt);
+			position += delta;
 			auto data = position.frameData();
 			data.date = epoch;
 			position.setFrameData(data);
@@ -86,13 +84,22 @@ inline namespace coordinates
 		}
 	}    // namespace motion_detail
 
+	/// Signed ECEF displacement between decimal epochs. Keep even a change smaller than
+	/// the spacing of representable station coordinates.
+	template<motion_detail::ecef_position P, class Frame, class Unit, std::same_as<years<>> Epoch>
+	    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
+	[[nodiscard]] constexpr auto displacement(const P& position, const Vector<Frame, Unit>& velocity, Epoch epoch)
+	{
+		return motion_detail::linearDisplacement(position, velocity, motion_detail::epochInterval(epoch, position.date()));
+	}
+
 	/// Advance a dated ECEF position at constant velocity in its own realization. A negative interval
 	/// goes backwards. Transform the result at its new epoch if a different realization is wanted.
 	template<motion_detail::ecef_position P, class Frame, class Unit, std::same_as<years<>> Epoch>
 	    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, meters_per_second<>>
 	[[nodiscard]] constexpr P propagate(P position, const Vector<Frame, Unit>& velocity, Epoch epoch)
 	{
-		return motion_detail::advanceStation(position, velocity, motion_detail::epochInterval(epoch, position.date()), epoch);
+		return motion_detail::advanceStation(position, displacement(position, velocity, epoch), epoch);
 	}
 
 	/// Components along the local east and north directions. Supply the point to fix the axes in space.
@@ -110,13 +117,20 @@ inline namespace coordinates
 		}
 	};
 
-	/// Resolve east and north once at the starting station, then advance along that ECEF velocity.
+	/// Resolve east and north once at the starting station, with zero local Up.
 	template<motion_detail::local_axes P, std::same_as<HorizontalVelocity> V, std::same_as<years<>> Epoch>
-	[[nodiscard]] P propagate(const P& position, const V& velocity, Epoch epoch)
+	[[nodiscard]] auto displacement(const P& position, const V& velocity, Epoch epoch)
 	{
 		if (position.x().raw() == 0 && position.y().raw() == 0 && position.z().raw() == 0)
 			throw std::invalid_argument("No local axes at the Earth's centre");
-		return propagate(position, velocity.at(position), epoch);
+		return displacement(position, velocity.at(position), epoch);
+	}
+
+	/// The free overload, like position.propagated(), leaves its input unchanged.
+	template<motion_detail::local_axes P, std::same_as<HorizontalVelocity> V, std::same_as<years<>> Epoch>
+	[[nodiscard]] P propagate(const P& position, const V& velocity, Epoch epoch)
+	{
+		return motion_detail::advanceStation(position, displacement(position, velocity, epoch), epoch);
 	}
 
 	struct HorizontalFit

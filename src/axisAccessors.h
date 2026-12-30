@@ -82,6 +82,7 @@ inline namespace coordinates
 			COORDINATES_BIND_ALGORITHM(normalGravity);
 			COORDINATES_BIND_ALGORITHM(gravityVector);
 			COORDINATES_BIND_ALGORITHM(transportRate);
+			COORDINATES_BIND_ALGORITHM(displacement);
 			COORDINATES_BIND_ALGORITHM(propagate);
 			COORDINATES_BIND_ALGORITHM(predictMotion);
 			COORDINATES_BIND_ALGORITHM(ray);
@@ -180,9 +181,20 @@ inline namespace coordinates
 			constexpr void               setY(typename base::template slot_type<1> v) { base::template setSlot<1>(v); }
 			constexpr void               setZ(typename base::template slot_type<2> v) { base::template setSlot<2>(v); }
 
-			[[nodiscard]] constexpr auto propagate(const auto& velocity, const auto& epoch) const
+			/// Signed change in these axes, expressed in the station's length unit.
+			[[nodiscard]] constexpr auto displacement(const auto& velocity, const auto& epoch) const
+			    requires requires(const Derived& site) { detail::call_displacement(site, velocity, epoch); }
+			{ return detail::call_displacement(base::self(), velocity, epoch); }
+
+			/// Return a new position at the target epoch without moving this station.
+			[[nodiscard]] constexpr Derived propagated(const auto& velocity, const auto& epoch) const
 			    requires requires(const Derived& site) { detail::call_propagate(site, velocity, epoch); }
 			{ return detail::call_propagate(base::self(), velocity, epoch); }
+
+			/// Update position and epoch together, only after computing the complete result.
+			constexpr void propagate(const auto& velocity, const auto& epoch) &
+			    requires requires(const Derived& site) { site.propagated(velocity, epoch); }
+			{ static_cast<Derived&>(*this) = propagated(velocity, epoch); }
 
 			/// Intersect a ray from this point (direction in ECEF, need not be normalized) with the datum's
 			/// reference ellipsoid.

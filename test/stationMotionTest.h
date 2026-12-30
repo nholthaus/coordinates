@@ -34,6 +34,7 @@
 #include <cmath>
 #include <concepts>
 #include <limits>
+#include <tuple>
 
 #include <gtest/gtest.h>
 
@@ -55,9 +56,21 @@ inline namespace coordinates
 		using Sample   = HorizontalSample<Position>;
 
 		template<class V, class Epoch, class P = Position>
-		static constexpr bool canPropagate = requires(P p, V v, Epoch t) {
+		static constexpr bool canPropagate = requires(const P& p, P& station, V v, Epoch t) {
 			{ propagate(p, v, t) } -> std::same_as<P>;
+			{ p.propagated(v, t) } -> std::same_as<P>;
+			{ p.displacement(v, t) } -> std::same_as<Vector<typename P::reference_frame, std::tuple_element_t<0, typename P::tuple_type>>>;
+			{ station.propagate(v, t) } -> std::same_as<void>;
 		};
+
+		template<class V, class Epoch, class P = Position>
+		static constexpr bool cannotPropagate = !requires(P p, V v, Epoch t) { propagate(p, v, t); } &&
+		                                        !requires(P p, V v, Epoch t) { p.propagated(v, t); } &&
+		                                        !requires(P p, V v, Epoch t) { p.displacement(v, t); } &&
+		                                        !requires(P p, V v, Epoch t) { p.propagate(v, t); };
+
+		template<class P>
+		static constexpr bool canUpdate = requires(P&& p, Velocity v) { static_cast<P&&>(p).propagate(v, 2022_yr); };
 
 		template<class V>
 		static constexpr bool canFit = requires(std::array<Position, 2> history, V v) { fitHorizontalVelocity(history, Span(1), v); };
@@ -92,14 +105,32 @@ inline namespace coordinates
 		static_assert(canUseLocalAxes<Position> && !canUseLocalAxes<Bare>);
 		static_assert(canPropagate<Velocity, Epoch> && canFit<Velocity>);
 		static_assert(canPropagate<HorizontalVelocity, Epoch>);
-		static_assert(!canPropagate<HorizontalVelocity, Epoch, Bare>);
-		static_assert(!canPropagate<HorizontalVelocity, Span> && !canPropagate<HorizontalVelocity, double>);
-		static_assert(!canPropagate<Other, Epoch>);
+		static_assert(canUpdate<Position&> && !canUpdate<const Position&> && !canUpdate<Position>);
+		static_assert(cannotPropagate<HorizontalVelocity, Epoch, Bare>);
+		static_assert(cannotPropagate<HorizontalVelocity, Span> && cannotPropagate<HorizontalVelocity, double>);
+		static_assert(cannotPropagate<Other, Epoch>);
 		static_assert(!canFit<Other>);
 		using Local = VelocityVector<ENUFrame<datums::ITRS2014>>;
-		static_assert(!canPropagate<Local, Epoch> && !canFit<Local>);
-		static_assert(!canPropagate<Vector<Frame>, Epoch> && !canFit<Vector<Frame>>);
-		static_assert(!canPropagate<Velocity, Span> && !canPropagate<Velocity, double>);
+		static_assert(cannotPropagate<Local, Epoch> && !canFit<Local>);
+		static_assert(cannotPropagate<Vector<Frame>, Epoch> && !canFit<Vector<Frame>>);
+		static_assert(cannotPropagate<Velocity, Span> && cannotPropagate<Velocity, double>);
+	}
+
+	TEST_F(StationMotionTest, keepsDisplacementBelowTheResolutionOfThePosition)
+	{
+		// At Earth radius this motion rounds away when added to X.
+		constexpr Position start(6378137_m, 0_m, 0_m, 2020_yr);
+		constexpr Velocity drift(1.0e-18_mps, 0_mps, 0_mps);
+		constexpr auto     delta = start.displacement(drift, 2021_yr);
+		constexpr auto     later = start.propagated(drift, 2021_yr);
+		static_assert(delta.x() > 0_m && later.x() == start.x());
+		static_assert(delta.date() == 2020_yr && later.date() == 2021_yr);
+		static_assert([] {
+			Position p(1_m, 0_m, 0_m, 2020_yr);
+			p.propagate(Velocity(1_mps, 0_mps, 0_mps), 2021_yr);
+			return p.x() == 31557601_m && p.date() == 2021_yr;
+		}());
+		EXPECT_UNITS_NEAR(3.15576e-11_m, delta.x(), 1.0e-24_m);
 	}
 
 	TEST_F(StationMotionTest, propagatesHorizontalVelocityAtTheStartingStation)
@@ -107,7 +138,12 @@ inline namespace coordinates
 		// At 90 degrees east on the equator, east is -X and north is +Z.
 		const Position           start(0_m, 6378137_m, 0_m, 2020.5_yr);
 		const HorizontalVelocity drift{20_mm / Span(1), -10_mm / Span(1)};
-		const auto               later = start.propagate(drift, 2022_yr);
+		const auto               later = start.propagated(drift, 2022_yr);
+		const auto               delta = start.displacement(drift, 2022_yr);
+		EXPECT_EQ(start.frameData(), delta.frameData());
+		EXPECT_UNITS_NEAR(-30_mm, delta.x(), 1.0e-12_m);
+		EXPECT_UNITS_NEAR(0_mm, delta.y(), 1.0e-12_m);
+		EXPECT_UNITS_NEAR(-15_mm, delta.z(), 1.0e-12_m);
 		EXPECT_UNITS_NEAR(-30_mm, later.x(), 1.0e-12_m);
 		EXPECT_UNITS_EQ(start.y(), later.y());
 		EXPECT_UNITS_NEAR(-15_mm, later.z(), 1.0e-12_m);
@@ -115,6 +151,23 @@ inline namespace coordinates
 		EXPECT_EQ(propagate(start, drift.at(start), 2022_yr).point(), later.point());
 		EXPECT_EQ(start.point(), propagate(start, HorizontalVelocity{}, 2022_yr).point());
 		EXPECT_THROW((void)propagate(Position{}, drift, 2022_yr), std::invalid_argument);
+
+		auto station = start;
+		station.propagate(drift, 2022_yr);
+		EXPECT_EQ(later.point(), station.point());
+		EXPECT_EQ(later.frameData(), station.frameData());
+	}
+
+	TEST_F(StationMotionTest, invalidLocalAxesLeaveTheStationUnchanged)
+	{
+		Position                 centre(0_m, 0_m, 0_m, 2020_yr);
+		const Position           before = centre;
+		const HorizontalVelocity drift{1_mps, 2_mps};
+		EXPECT_THROW((void)centre.displacement(drift, 2022_yr), std::invalid_argument);
+		EXPECT_THROW((void)centre.propagated(drift, 2022_yr), std::invalid_argument);
+		EXPECT_THROW(centre.propagate(drift, 2022_yr), std::invalid_argument);
+		EXPECT_EQ(before.point(), centre.point());
+		EXPECT_EQ(before.frameData(), centre.frameData());
 	}
 
 	TEST_F(StationMotionTest, propagatesOverJulianYearsAndRetainsFrameData)
@@ -130,12 +183,23 @@ inline namespace coordinates
 		EXPECT_EQ(data, same.frameData());
 
 		// 1.5 Julian years are 47,336,400 seconds.
-		const auto later = propagate(start, v, 2022_yr);
+		const auto later = start.propagated(v, 2022_yr);
+		EXPECT_EQ(site.point(), start.point());
+		EXPECT_EQ(data, start.frameData());
+		EXPECT_EQ(data, start.displacement(v, 2022_yr).frameData());
+		EXPECT_EQ(later.point(), propagate(start, v, 2022_yr).point());
 		data.date        = 2022_yr;
 		EXPECT_EQ(data, later.frameData());
 		EXPECT_UNITS_NEAR(47.3364_mm, later.y(), 1.0e-12_m);
 		EXPECT_UNITS_NEAR(-94.6728_mm, later.z(), 1.0e-12_m);
 		EXPECT_UNITS_EQ(2020.5_yr, start.date());
+		start.propagate(v, 2022_yr);
+		EXPECT_EQ(later.point(), start.point());
+		EXPECT_EQ(data, start.frameData());
+		EXPECT_TRUE(start.displacement(v, 2022_yr).isNull());
+		start.propagate(v, 2022_yr);
+		EXPECT_EQ(later.point(), start.point());
+		EXPECT_EQ(data, start.frameData());
 	}
 
 	TEST_F(StationMotionTest, propagatesBackwardsInTheOriginalLengthUnit)
@@ -144,7 +208,13 @@ inline namespace coordinates
 		using MetersPerJulianYear = decltype(1_m / Span(1));
 		const FeetPosition                       start(20925646_ft, 1_ft, -2_ft, 2020.25_yr);
 		const Vector<Frame, MetersPerJulianYear> v(0.3048_m / Span(1), 0.6096_m / Span(1), -0.9144_m / Span(1));
-		const auto                               earlier = propagate(start, v, 2018.75_yr);
+		const auto                               earlier = start.propagated(v, 2018.75_yr);
+		const auto                               delta   = start.displacement(v, 2018.75_yr);
+		static_assert(std::same_as<decltype(delta), const Vector<Frame, units::length::feet<>>>);
+		EXPECT_EQ(start.frameData(), delta.frameData());
+		EXPECT_UNITS_NEAR(-1.5_ft, delta.x(), 1.0e-12_ft);
+		EXPECT_UNITS_NEAR(-3_ft, delta.y(), 1.0e-12_ft);
+		EXPECT_UNITS_NEAR(4.5_ft, delta.z(), 1.0e-12_ft);
 		static_assert(std::same_as<decltype(earlier), const FeetPosition>);
 		EXPECT_UNITS_EQ(2018.75_yr, earlier.date());
 		EXPECT_UNITS_NEAR(20925644.5_ft, earlier.x(), 1.0e-8_ft);

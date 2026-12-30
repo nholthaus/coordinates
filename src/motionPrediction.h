@@ -151,8 +151,8 @@ inline namespace coordinates
 		if (interval.elapsed.raw() == 0)
 			return Result{position, {}, {}, {}, std::move(estimate)};
 
-		const Site  advanced = motion_detail::advanceStation(site, estimate.velocity, interval.elapsed, interval.to);
-		const Earth finish(advanced);
+		const auto  step = motion_detail::linearDisplacement(site, estimate.velocity, interval.elapsed);
+		const Earth finish(motion_detail::advanceStation(site, step, interval.to));
 		if (!motion_detail::finitePosition(finish))
 			throw std::overflow_error("Nonfinite predicted position");
 
@@ -160,7 +160,7 @@ inline namespace coordinates
 		// epochs. On common axes keep the small displacement at full precision instead.
 		CartesianTuple delta;
 		if constexpr (std::same_as<Site, Earth>)
-			delta = CartesianTuple(vx * interval.elapsed, vy * interval.elapsed, vz * interval.elapsed);
+			delta = step.vector();
 		else
 			delta = CartesianTuple(finish.x() - start.x(), finish.y() - start.y(), finish.z() - start.z());
 		const auto enu = ENUFrame<Horizontal>::rotateFromECEF(delta, motion_detail::localAxes(start));

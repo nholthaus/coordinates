@@ -27,8 +27,22 @@ const auto halfway = departure.fractionAlongTrack(arrival, 0.5);
 ## Making the usual path short
 
 - Carry the frame through arithmetic. A position plus a displacement reads `start + step`. Ask for `step.east()` when a component is needed.
-- A station supplies its own axes in `station.propagate(drift, epoch)`. The type of `drift` distinguishes east and north rates from an Earth-fixed velocity.
+- A station supplies its own axes in `station.propagated(drift, epoch)`. The type of `drift` distinguishes east and north rates from an Earth-fixed velocity.
 - A typed position takes the endpoint of `departure.destination(bearing, distance)`. A bearing from `bearingTo` and a distance from `geodesicDistanceTo` work directly. Supplying a slant range here is a compile-time error. Use `auto` when the arrival bearing matters too. Preserve errors and alternative outcomes on operations such as terrain visibility.
+
+## Changes, copies and updates
+
+For a state change, name the physical difference with a noun, the new value with a past participle and the in-place action with a verb. Offer the forms that have a distinct use. Prefer `+` and `+=` when ordinary arithmetic already says everything.
+
+| Result | Dated station | Rigid assembly |
+| --- | --- | --- |
+| Translation vector in the starting axes | `station.displacement(v, epoch)` | `body.displacement(dt)` |
+| Independent result, original unchanged | `station.propagated(v, epoch)` | `body.propagated(dt)` |
+| Update the original, return `void` | `station.propagate(v, epoch)` | `body.propagate(dt)` |
+
+A station advances to a decimal epoch. A body steps through a duration and updates its attitude along with its position. Its displacement describes translation alone. See [station motion](../README.md#station-motion) and [assembly motion](../README.md#motion-and-routes).
+
+Make both queries `const` and `[[nodiscard]]`. Give each spelling one meaning on mutable and const objects. Share one implementation. Keep the older free `propagate(station, v, epoch)` as a value-returning compatibility function.
 
 ## Measuring a relationship
 
@@ -40,7 +54,7 @@ Use `departure.inverseTo(arrival)` when several results come from the same solve
 
 Before adding a shortcut, trace the two types to their least common ancestor in the [frame graph](../src/frameOfReference.h). For example, `const AER look = offset;` takes an ENU offset through NED to azimuth, elevation and range when the origin is shared. The [axis shortcuts](../src/frameAxes.h) use those same edges. Changing the origin, even by height alone, requires a translation through Earth-fixed axes. A mount inherits the origin of its parent.
 
-[Equality](../src/point.h), [scalar tolerances, distances and cross products](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. A dot product uses the left origin. Per-axis tolerances supply their own axes. [Free vectors](../src/vector.h) rotate only as far as a shared mount parent when its frame data agree. A general affine path cancels translation by subtracting the transformed zero. A change of observer also needs relative motion.
+[Equality](../src/point.h), [scalar tolerances, distances and cross products](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. For the same local frame at two origins, a point dot product uses the left origin. A mixed local and ECEF pair uses Earth-fixed axes and can give a different result. Express both points in the intended local frame first when the local origin matters. Per-axis tolerances supply their own axes. [Free vectors](../src/vector.h) rotate only as far as a shared mount parent when its frame data agree. A general affine path cancels translation by subtracting the transformed zero. A change of observer also needs relative motion.
 
 ## Adding an operation
 

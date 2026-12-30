@@ -516,20 +516,30 @@ inline namespace coordinates
 			return {m_velocity, attitudeDerivative(m_pose.rotation(), m_angularRate), acceleration, angularAcceleration};
 		}
 
+		/// Translation of the assembly root in ECEF over a simulation step. The observation date is unchanged.
+		[[nodiscard]] constexpr Vector<frame_type> displacement(seconds<> dt) const
+		{
+			requireMotionRoot();
+			return motion_detail::linearDisplacement(m_position, m_velocity, dt);
+		}
+
+		/// Advance an independent copy of the whole assembly, including the attitude and all mounts.
+		[[nodiscard]] Entity propagated(seconds<> dt) const
+		{
+			requireMotionRoot();
+			Entity result(*this);
+			result.propagate(dt);
+			return result;
+		}
+
 		/// Advance the entity by `dt` under its own KINEMATICS: the position steps by the linear velocity, and
 		/// the orientation by the quaternion kinematic equation q_dot = 1/2 q (x) omega (renormalized). Children
 		/// are fixed relative to this entity, so the whole attached assembly moves rigidly with it -- no child
 		/// update needed. This is pure kinematics; a SIM layer computes the velocity/rate that drive it.
 		void propagate(seconds<> dt)
 		{
-			if (m_parent)
-				throw std::logic_error("Propagate the root of the assembly");
+			m_position += displacement(dt);
 			const double dts = dt.value();
-
-			const auto v = m_velocity.vector();
-			m_position.setPoint(std::get<0>(m_position.point()) + meters<>(std::get<0>(v).value() * dts),
-			                    std::get<1>(m_position.point()) + meters<>(std::get<1>(v).value() * dts),
-			                    std::get<2>(m_position.point()) + meters<>(std::get<2>(v).value() * dts));
 
 			const rotation::Quaternion q  = m_pose.rotation();
 			const QuaternionDerivative qd = attitudeDerivative(q, m_angularRate);
@@ -542,6 +552,12 @@ inline namespace coordinates
 		}
 
 	private:
+		constexpr void requireMotionRoot() const
+		{
+			if (m_parent)
+				throw std::logic_error("Propagate the root of the assembly");
+		}
+
 		[[nodiscard]] constexpr const Entity& assemblyRoot() const
 		{
 			const Entity* root = this;

@@ -357,19 +357,19 @@ inline namespace coordinates
 		    requires(traits::is_point<P>)
 		[[nodiscard]] Tuple sameFrameComponents(const P& p) const
 		{
-			if constexpr (traits::is_local_frame<Frame>)
+			if constexpr (traits::detail::usesLocalOrigin<Frame>())
 			{
-				if (p.frameData().origin == m_frameData.origin)
-					return Tuple(p.point());
-				Coordinate reprojected;
-				reprojected.setFrameData(m_frameData);
-				reprojected.assignReprojecting(p);
-				return reprojected.point();
+				// A mount inherits its parent's origin. Project into the left frame
+				// without letting assignment adopt the right point's frame data.
+				if (p.frameData().origin != m_frameData.origin)
+				{
+					Coordinate reprojected;
+					reprojected.setFrameData(m_frameData);
+					reprojected.project(p);
+					return reprojected.point();
+				}
 			}
-			else
-			{
-				return Tuple(p.point());
-			}
+			return Tuple(p.point());
 		}
 
 	public:

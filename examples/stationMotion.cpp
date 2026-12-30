@@ -75,10 +75,10 @@ int main()
 		return 1;
 	}
 
-	const auto predicted = query.propagate(estimate->velocity, 2025_yr);
+	const auto delta = query.displacement(estimate->velocity, 2025_yr);
 	// At the query, +Y points east and +Z points north.
-	const Millimeters eastShift(predicted.y() - query.y());
-	const Millimeters northShift(predicted.z() - query.z());
+	const Millimeters eastShift(delta.y());
+	const Millimeters northShift(delta.z());
 
 	std::cout << "Synthetic ITRS2014 observations, 2020-2022\n" << std::fixed << std::setprecision(3);
 	const auto printRate = [&year](const char* site, const HorizontalVelocity& v)
@@ -92,7 +92,7 @@ int main()
 
 	// By hand, the mean annual Y and Z changes are (12 + 20)/2 and (-6 - 2)/2 mm.
 	// Over three years the slight tilt of each station's east axis changes the answer by less than 0.001 mm.
-	if (estimate->count != 2 || predicted.date() != 2025_yr || !(abs(eastShift - 48_mm) < 0.001_mm && abs(northShift + 12_mm) < 0.001_mm))
+	if (estimate->count != 2 || delta.date() != query.date() || !(abs(eastShift - 48_mm) < 0.001_mm && abs(northShift + 12_mm) < 0.001_mm))
 	{
 		std::cerr << "Expected 48 mm east and 12 mm south at the query site in 2025.\n";
 		return 1;

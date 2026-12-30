@@ -151,6 +151,14 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Changed
 
+- **Station member migration.** Replace `auto next = station.propagate(v, epoch);`
+  with `auto next = station.propagated(v, epoch);`. The member `propagate` now
+  updates a mutable station and returns `void`, matching `Entity::propagate`.
+  Review calls that discarded the old result. They now move the station.
+  The free `propagate(station, v, epoch)` still returns a copy. Both stations
+  and entities offer `displacement` for translation alone and `propagated` for
+  an independent result.
+
 - A mounted sensor's `ray()` keeps the assembly's date. `position(observer)`
   and `ray(observer)` now return observer-relative types. Use `auto` for
   these results and the no-argument forms for Earth-fixed geometry.
@@ -189,6 +197,9 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
   that verifies `find_package(coordinates)` resolves against the installed package.
 
 ### Fixed
+
+- Point `+=` and `-=` now respect local origins inherited through fixed mounts.
+  Their results agree with `+` and `-` when the two anchors differ.
 
 - Missing DTED tiles and contributing void posts no longer supply ground
   heights to AGL or clear a visibility search. These convenience calls now

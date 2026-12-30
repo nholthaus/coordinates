@@ -796,10 +796,20 @@ the components of `change.angularAcceleration` use body axes.
 A rigidly attached sensor has the same world rate even if it faces another direction.
 `rotateDirection` rotates components without adding translation or lever-arm
 motion. Use `tangentialVelocity` for a fixed offset. Differentiate the
-root of a rigid assembly. The existing `propagate(dt)` takes a first-order
-step at the current rates and normalizes the quaternion. Advance the aircraft
-once and its attached sensors move with it. Calling `propagate` or `derivative`
-on an attachment throws `std::logic_error`.
+root of a rigid assembly.
+
+```cpp
+aircraft.setVelocity({10_mps, 0_mps, 0_mps});
+const auto travel = aircraft.displacement(2_s); // +20 m along ECEF X
+const auto future = aircraft.propagated(2_s);   // Independent copy of the assembly
+aircraft.propagate(2_s);                        // Advance the original assembly
+```
+
+A simulation step updates position and attitude at the current rates and
+normalizes the quaternion. It leaves the geodetic observation date unchanged.
+A copy includes every attached sensor. Use the in-place form when stepping a
+simulation repeatedly. Calling these operations or `derivative` on an attachment
+throws `std::logic_error`.
 
 For a sensor attached to that aircraft, choose the question you want to ask.
 
@@ -822,7 +832,7 @@ for local acceleration and the standard atmosphere.
 ## Station Motion
 
 A datum conversion expresses a position in another frame at the observation date.
-`station.propagate(drift, epoch)` predicts a position at another date using a constant velocity in the same
+Station propagation uses a constant velocity to predict motion to another date in the same
 Earth-fixed frame. For example, at the equator on the prime meridian, east is +Y and north is +Z.
 
 ```cpp
@@ -831,15 +841,21 @@ Earth-fixed frame. For example, at the equator on the prime meridian, east is +Y
 using namespace coordinates;
 using namespace units::literals;
 
-const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
+PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
 const auto year = units::time::julian_years<>(1.0);
 const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
-const auto predicted = station.propagate(drift, 2022.0_yr);
-// predicted.y() is 0.040 m and predicted.z() is -0.020 m.
+const auto delta = station.displacement(drift, 2022.0_yr); // +40 mm Y, -20 mm Z
+const auto next = station.propagated(drift, 2022.0_yr);    // New 2022 position
+station.propagate(drift, 2022.0_yr);                      // Update position and date
 ```
 
+Choose the [member](docs/API-form-policy.md#changes-copies-and-updates) for the result you need.
+The displacement carries the starting frame and date. Computing it directly retains
+motion too small to survive subtraction of Earth-sized coordinates. Adding a
+displacement with `+=` leaves the date alone. `propagate` updates it as well.
+
 The `years<>` dates label decimal epochs. A difference of one means one Julian year
-(365.25 days). `propagate` recognizes `HorizontalVelocity` and rotates east and north into ECEF once at the
+(365.25 days). All three operations rotate `HorizontalVelocity` into ECEF once at the
 starting position. The result keeps the position's frame and length units. For a rate in
 millimetres per Julian year, pass `2.0_mm / year` as a component of `VelocityVector` or
 `HorizontalVelocity`. The duration `1_yr` is 365 days. Use an ellipsoid-backed datum like

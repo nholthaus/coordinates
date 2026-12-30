@@ -413,12 +413,18 @@ jobs:
                   return 1;
 
               // At latitude and longitude zero, east is +Y and north is +Z.
-              const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
+              PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
               const auto year = units::time::julian_years<>(1.0);
               const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
-              const auto predicted = station.propagate(drift, 2022.0_yr);
+              const auto movement = station.displacement(drift, 2022.0_yr);
+              const auto predicted = station.propagated(drift, 2022.0_yr);
+              if (station.date() != 2020.0_yr || movement.y() != predicted.y() || movement.z() != predicted.z())
+                  return 1;
+              station.propagate(drift, 2022.0_yr);
+              if (station.point() != predicted.point() || station.date() != predicted.date())
+                  return 1;
               const bool correct = predicted.date() == 2022.0_yr
-                                && predicted.x() == station.x()
+                                && predicted.x() == 6378137_m
                                 && predicted.y() > 39.999999999_mm && predicted.y() < 40.000000001_mm
                                 && predicted.z() > -20.000000001_mm && predicted.z() < -19.999999999_mm;
               return correct ? 0 : 1;

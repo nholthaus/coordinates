@@ -335,6 +335,61 @@ inline namespace coordinates
 		EXPECT_NEAR(other.pointAt(10_m).y().raw(), 10, 1e-9);
 	}
 
+	TEST_F(EntityTest, propagationSeparatesTranslationCopyAndUpdate)
+	{
+		using Body = Entity<Wgs>;
+		const PositionECEF<Wgs> start(6378137_m, 0_m, 0_m, 2024.25_yr);
+		constexpr auto zero = 0_rad / 1_s;
+		Body aircraft(start, Pose::identity(), {1_mps, -2_mps, 3_mps}, {zero, zero, 1_rad / 1_s});
+		auto& pod = aircraft.attach(CartesianTuple(2_m, 0_m, 0_m));
+		auto& lens = pod.attach(CartesianTuple(1_m, 0_m, 0_m));
+		const Body& original = aircraft;
+
+		const auto step = original.displacement(2_s);
+		static_assert(std::same_as<decltype(step), const Vector<Body::frame_type>>);
+		EXPECT_EQ(step.x(), 2_m);
+		EXPECT_EQ(step.y(), -4_m);
+		EXPECT_EQ(step.z(), 6_m);
+		EXPECT_EQ(step.date(), start.date());
+
+		const auto next = original.propagated(2_s);
+		EXPECT_EQ(original.position(), start);
+		EXPECT_EQ(lens.position().x(), 6378140_m);
+		EXPECT_EQ(next.position(), start + step);
+		EXPECT_EQ(next.position().date(), start.date());
+		ASSERT_EQ(next.children().size(), 1u);
+		const auto& nextPod = *next.children().front();
+		ASSERT_EQ(nextPod.children().size(), 1u);
+		const auto& nextLens = *nextPod.children().front();
+		EXPECT_NE(&nextPod, &pod);
+		EXPECT_NE(&nextLens, &lens);
+		EXPECT_EQ(nextPod.parent(), &next);
+		EXPECT_EQ(nextLens.parent(), &nextPod);
+		EXPECT_EQ(nextLens.position().date(), start.date());
+		// The normalized quaternion step turns the three-metre mount from +X to +Y.
+		EXPECT_UNITS_NEAR(-1_m, nextLens.position().y(), 1e-12_m);
+
+		aircraft.propagate(2_s);
+		EXPECT_EQ(aircraft.position(), next.position());
+		EXPECT_EQ(aircraft.position().date(), start.date());
+		EXPECT_EQ(lens.position(), nextLens.position());
+		aircraft.propagate(2_s);
+		EXPECT_EQ(nextLens.position().z(), 6_m);
+		EXPECT_EQ(lens.position().z(), 12_m);
+	}
+
+	TEST_F(EntityTest, propagationRequiresTheAssemblyRootEvenForCopies)
+	{
+		Entity<Wgs> aircraft(PositionECEF<Wgs>(6378137_m, 0_m, 0_m));
+		auto& pod = aircraft.attach(CartesianTuple(2_m, 0_m, 0_m));
+		pod.attach(CartesianTuple(1_m, 0_m, 0_m));
+		EXPECT_THROW((void)pod.displacement(1_s), std::logic_error);
+		EXPECT_THROW((void)pod.propagated(1_s), std::logic_error);
+		EXPECT_THROW(pod.propagate(1_s), std::logic_error);
+		EXPECT_EQ(pod.parent(), &aircraft);
+		EXPECT_EQ(pod.position().x(), 6378139_m);
+	}
+
 	// propagate advances position by velocity * dt.
 	TEST_F(EntityTest, propagateAdvancesPositionByVelocity)
 	{

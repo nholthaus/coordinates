@@ -73,6 +73,24 @@ inline namespace coordinates
 	template<class Frame>
 	using AngularRateVector = Vector<Frame, units::angular_velocity::radians_per_second<>>;
 
+	namespace motion_detail
+	{
+		// Form the change before adding it to a possibly Earth-sized position. Keep the
+		// position's component unit and starting frame data even for a different velocity scale.
+		template<class P, class Frame, class Unit, units::Time Duration>
+		    requires std::same_as<Frame, typename P::reference_frame> && units::same_dimension<Unit, units::velocity::meters_per_second<>>
+		[[nodiscard]] constexpr auto linearDisplacement(const P& start, const Vector<Frame, Unit>& velocity, Duration dt)
+		{
+			using Length = std::tuple_element_t<0, typename P::tuple_type>;
+			// Read the stored axes directly. With a temporary vector() tuple, MSVC 19.52 /O2
+			// can repeat the X displacement on Y for asymmetric velocities.
+			const auto& v = velocity.components();
+			Vector<Frame, Length> delta(v.x() * dt, v.y() * dt, v.z() * dt);
+			delta.setFrameData(start.frameData());
+			return delta;
+		}
+	}    // namespace motion_detail
+
 	//======================================================
 	//	EARTH ROTATION
 	//======================================================

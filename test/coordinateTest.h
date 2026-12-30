@@ -269,6 +269,36 @@ namespace
 		EXPECT_UNITS_NEAR(-a - 1_m, up, 1.0e-8_m);
 	}
 
+	TEST_F(CoordinateTest, compoundArithmeticHonorsInheritedOrigins)
+	{
+		using Mount = BodyFrame<ENU::reference_frame, Offset<0_m, 0_m, 0_m>>;
+		using Point = Coordinate<Mount, CartesianTuple>;
+		const LLA ground(0_deg, 0_deg, 0_m), tower(0_deg, 0_deg, 10_m);
+		const Point a = ENU(0_m, 0_m, 1_m, ground, 2024_yr);
+		const Point b = ENU(0_m, 0_m, 2_m, tower, 2024_yr);
+
+		auto difference = a;
+		difference -= b;
+		EXPECT_UNITS_NEAR(-11_m, difference.point().z(), 1e-8_m);
+		EXPECT_EQ((a - b).point(), difference.point());
+		EXPECT_EQ(a.frameData(), difference.frameData());
+
+		auto sum = a;
+		sum += b;
+		EXPECT_UNITS_NEAR(13_m, sum.point().z(), 1e-8_m);
+		EXPECT_EQ((a + b).point(), sum.point());
+		EXPECT_EQ(a.frameData(), sum.frameData());
+
+		// A second mount also inherits its grandparent's origin. Reverse the operands.
+		using Child = Coordinate<BodyFrame<Mount, Offset<0_m, 0_m, 3_m>>, CartesianTuple>;
+		const Child low(a), high(b);
+		auto reverse = high;
+		reverse -= low;
+		EXPECT_UNITS_NEAR(11_m, reverse.point().z(), 1e-8_m);
+		EXPECT_EQ((high - low).point(), reverse.point());
+		EXPECT_EQ(high.frameData(), reverse.frameData());
+	}
+
 	TEST_F(CoordinateTest, cartesianArithmeticUsesLeftAxes)
 	{
 		const LLA origin(41_deg, -88_deg, 15_m);
