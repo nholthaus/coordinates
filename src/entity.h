@@ -368,35 +368,79 @@ inline namespace coordinates
 				return LineOfSight<Datum, Terrain<Source>>(position(), terrain, options).visibility(target);
 		}
 
+		/// A boundary ray keeps its local direction even when the terrain search fails or misses.
+		struct TerrainFootprintSample
+		{
+			struct Hit
+			{
+				PositionGeodetic<Datum> position;
+				ranges::Euclidean       slantRange;
+			};
+
+			angles::Azimuth azimuth;
+			angles::Elevation elevation;
+			TerrainResult<std::optional<Hit>> hit;
+		};
+
 		/// Sample the mounted field of view. Each ray retains its own hit, miss or terrain error.
 		template<is_terrain_source Source>
 		    requires std::constructible_from<LineOfSight<Datum, Terrain<Source>>, position_type, Terrain<Source>>
 		[[nodiscard]] std::vector<TerrainMaskSample> terrainMask(const Terrain<Source>& terrain, degrees<> spacing,
 		                                                        const LineOfSightOptions& options = {}) const
 		{
-			if (!m_fieldOfView)
-				throw std::logic_error("A terrain mask requires a field of view");
+			return sampleTerrain<false>(terrain, spacing, options);
+		}
 
-			const LineOfSight<Datum, Terrain<Source>> los(position(), terrain, options);
+		/// Walk the field of view's perimeter in order, leaving any gaps in the result.
+		template<is_terrain_source Source>
+		    requires std::constructible_from<LineOfSight<Datum, Terrain<Source>>, position_type, Terrain<Source>>
+		[[nodiscard]] std::vector<TerrainFootprintSample> terrainFootprint(const Terrain<Source>& terrain, degrees<> spacing,
+		                                                                  const LineOfSightOptions& options = {}) const
+		{
+			return sampleTerrain<true>(terrain, spacing, options);
+		}
+
+	private:
+		template<bool Boundary, is_terrain_source Source>
+		[[nodiscard]] auto sampleTerrain(const Terrain<Source>& terrain, degrees<> spacing, const LineOfSightOptions& options) const
+		{
+			if (!m_fieldOfView)
+				throw std::logic_error("Terrain sampling requires a field of view");
+
+			using Sample = std::conditional_t<Boundary, TerrainFootprintSample, TerrainMaskSample>;
+			using Hit = std::conditional_t<Boundary, typename TerrainFootprintSample::Hit, ranges::Euclidean>;
+			// Even without the observer's geoid correction, ECEF fixes the local look angles.
+			constexpr bool located = terrainDetail::hasCorrection<typename Datum::vertical_datum>;
+			using Observer = std::conditional_t<located, Datum, coordinates::Datum<ecef_horizontal_datum_t<Datum>>>;
+			const LineOfSight<Observer, Terrain<Source>> los(position(), terrain, options);
 			const auto world = pose();
-			std::vector<TerrainMaskSample> samples;
-			m_fieldOfView->forEachDirection(spacing, [&](const CartesianTuple& body) {
+			std::vector<Sample> samples;
+			const auto trace = [&](const CartesianTuple& body) {
 				const auto [az, el] = terrainDetail::lookAngles<double>(los.observer(), world.rotateDirection(body));
-				const auto hit = los.tryTerrainIntersection(az, el);
-				TerrainResult<std::optional<ranges::Euclidean>> range;
-				if (!hit)
-					range = std::unexpected(hit.error());
+				TerrainResult<std::optional<Hit>> result;
+				if constexpr (!located)
+					result = std::unexpected(TerrainError::ConversionUnavailable);
+				else if (const auto hit = los.tryTerrainIntersection(az, el); !hit)
+					result = std::unexpected(hit.error());
 				else if (*hit)
 				{
-					if constexpr (terrainDetail::hasCorrection<typename Datum::vertical_datum>)
-						range = los.observer().slantRangeTo((*hit)->hit);
+					const auto& point = (*hit)->hit;
+					const auto range = los.observer().slantRangeTo(point);
+					if constexpr (Boundary)
+						result = Hit{point, range};
 					else
-						range = std::unexpected(TerrainError::ConversionUnavailable);
+						result = range;
 				}
-				samples.push_back({wrap360(az), el, range});
-			});
+				samples.push_back({wrap360(az), el, result});
+			};
+			if constexpr (Boundary)
+				m_fieldOfView->forEachBoundaryDirection(spacing, trace);
+			else
+				m_fieldOfView->forEachDirection(spacing, trace);
 			return samples;
 		}
+
+	public:
 #endif
 
 		/// True when this entity can see `other`: `other` has line of sight (ellipsoid, and terrain when the

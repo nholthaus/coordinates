@@ -149,6 +149,21 @@ inline namespace coordinates
 		template<class Visitor>
 		void forEachDirection(degrees<> spacing, Visitor&& visit) const
 		{
+			sampleDirections<false>(spacing, visit);
+		}
+
+		/// Follow the same grid around the edge once, starting at the first mask sample.
+		/// A zero-width or zero-height view visits its single line once.
+		template<class Visitor>
+		void forEachBoundaryDirection(degrees<> spacing, Visitor&& visit) const
+		{
+			sampleDirections<true>(spacing, visit);
+		}
+
+	private:
+		template<bool Boundary, class Visitor>
+		void sampleDirections(degrees<> spacing, Visitor& visit) const
+		{
 			const auto steps = [spacing](degrees<> half) {
 				if (!(half >= 0_deg && half < 90_deg && spacing > 0_deg && std::isfinite(spacing.value())))
 					throw std::invalid_argument("FieldOfView needs positive spacing and half-angles in [0,90) degrees");
@@ -163,20 +178,33 @@ inline namespace coordinates
 			const double dy = height ? radians<>(m_verticalHalfAngle).value() / height : 0.0;
 			const auto [rx, ry, rz, ux, uy, uz] = axes();
 			const auto& [x, y, z] = m_boresight;
+			const auto sample = [&](int col, double up) {
+				const double right = std::tan(col * dx);
+				visit(CartesianTuple(x + meters<>(right * rx + up * ux),
+				                     y + meters<>(right * ry + up * uy),
+				                     z + meters<>(right * rz + up * uz)));
+			};
+			if constexpr (Boundary)
+			{
+				if (width && height)
+				{
+					// Half-open edges share each corner exactly once.
+					const double edge = std::tan(height * dy);
+					for (int col = -width; col < width; ++col) sample(col, -edge);
+					for (int row = -height; row < height; ++row) sample(width, std::tan(row * dy));
+					for (int col = width; col > -width; --col) sample(col, edge);
+					for (int row = height; row > -height; --row) sample(-width, std::tan(row * dy));
+					return;
+				}
+			}
 			for (int row = -height; row <= height; ++row)
 			{
 				const double up = std::tan(row * dy);
 				for (int col = -width; col <= width; ++col)
-				{
-					const double right = std::tan(col * dx);
-					visit(CartesianTuple(x + meters<>(right * rx + up * ux),
-					                     y + meters<>(right * ry + up * uy),
-					                     z + meters<>(right * rz + up * uz)));
-				}
+					sample(col, up);
 			}
 		}
 
-	private:
 		// Use the same boresight basis for containment and sampling.
 		[[nodiscard]] std::tuple<double, double, double, double, double, double> axes() const
 		{
