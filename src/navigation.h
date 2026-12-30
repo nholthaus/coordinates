@@ -4,13 +4,22 @@
 #include "algorithm.h"
 #include "positionGeodetic.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 
 inline namespace coordinates
 {
+	namespace angles
+	{
+		/// Signed heading change, positive for a right turn.
+		using Turn = units::kind<"turn_angle", units::angle::degrees<>>;
+	}    // namespace angles
+
 	namespace navigationDetail
 	{
 		template<class P>
@@ -18,6 +27,9 @@ inline namespace coordinates
 
 		template<class T>
 		concept SurfaceDistance = std::same_as<T, ranges::Geodesic> || std::convertible_to<T, meters<>>;
+
+		template<class T>
+		concept Radius = std::same_as<T, ranges::Euclidean> || std::convertible_to<T, meters<>>;
 
 		template<class T>
 		concept Course = std::same_as<T, angles::Azimuth> || std::convertible_to<T, degrees<>>;
@@ -174,6 +186,47 @@ inline namespace coordinates
 			}
 			throw std::runtime_error("Track projection did not converge");
 		}
+
+		// At each pair of trial points use the connecting geodesic as the common
+		// axis. Its departure and arrival azimuths account for the change of north.
+		// Intersect the tangent lines in this basis, then move on the ellipsoid.
+		template<Geodetic P>
+		std::optional<P> crossing(const P& first, angles::Azimuth course1, const P& second, angles::Azimuth course2, double maxFirst)
+		{
+			latitude(first);
+			latitude(second);
+			if (!(std::isfinite(course1.raw()) && std::isfinite(course2.raw())))
+				throw std::domain_error("Nonfinite route bearing");
+			const double     limit     = std::numbers::pi * Ellipsoid<P>::b().template to<double>() / 3;
+			constexpr double tolerance = 1e-5;
+			double           s = 0, t = 0;
+			for (int i = 0; i < 16; ++i)
+			{
+				if (!(std::abs(s) < limit && std::abs(t) < limit))
+					return {};
+				const auto   a = advance(first, course1, s), b = advance(second, course2, t);
+				const auto   line     = geodesicInverse(a.destination(), b.destination());
+				const double distance = line.distance().raw();
+				if (!(distance < limit))
+					return {};
+				const double alpha = a.finalBearing().template to<radians<>>().value() - line.initialBearing().template to<radians<>>().value();
+				const double beta  = b.finalBearing().template to<radians<>>().value() - line.finalBearing().template to<radians<>>().value();
+				const double det   = std::sin(beta - alpha);
+				if (std::abs(det) < 1e-5)
+					return {};
+				const double ds = distance * std::sin(beta) / det;
+				const double dt = distance * std::sin(alpha) / det;
+				s += ds;
+				t += dt;
+				if (distance <= tolerance && std::max(std::abs(ds), std::abs(dt)) <= tolerance)
+				{
+					if (s < -tolerance || t < -tolerance || s > maxFirst + tolerance)
+						return {};
+					return a.destination();
+				}
+			}
+			return {};
+		}
 	}    // namespace navigationDetail
 
 	/// @brief Surface distance along the shorter constant-course path on the datum ellipsoid.
@@ -253,6 +306,23 @@ inline namespace coordinates
 		return navigationDetail::offset(point, start, end).along;
 	}
 
+	/// @brief Unique local crossing of two forward geodesics, if resolved.
+	template<navigationDetail::Geodetic P>
+	[[nodiscard]] std::optional<P> intersection(const P& first, navigationDetail::Course auto course1, const P& second, navigationDetail::Course auto course2)
+	{
+		return navigationDetail::crossing(first, angles::Azimuth(course1), second, angles::Azimuth(course2), std::numeric_limits<double>::infinity());
+	}
+
+	/// @brief Crossing of a forward radial with the finite segment from start to end.
+	template<navigationDetail::Geodetic P>
+	[[nodiscard]] std::optional<P> radialIntercept(const P& fix, navigationDetail::Course auto bearing, const P& start, const P& end)
+	{
+		const auto leg = navigationDetail::inverse(start, end);
+		if (leg.distance().raw() == 0)
+			return {};
+		return navigationDetail::crossing(start, leg.initialBearing(), fix, angles::Azimuth(bearing), leg.distance().raw());
+	}
+
 	/// @brief Coordinated level-turn radius. The bank sign chooses direction and does not affect the radius.
 	[[nodiscard]] inline ranges::Euclidean turnRadius(units::velocity::meters_per_second<> speed, degrees<> bank)
 	{
@@ -260,5 +330,40 @@ inline namespace coordinates
 			throw std::domain_error("Use positive speed and nonzero bank below 90 degrees");
 		const units::acceleration::meters_per_second_squared<> g = units::acceleration::standard_gravity<>(1);
 		return meters<>(speed * speed / (g * std::tan(std::abs(radians<>(bank).value()))));
+	}
+
+	/// The tangent points and circle centre of a fly-by in the local azimuthal
+	/// equidistant plane at the fix. Angle and length describe the planar arc.
+	template<navigationDetail::Geodetic P>
+	struct TurnArc
+	{
+		P                 entry, center, exit;
+		angles::Turn      angle;
+		ranges::Euclidean length;
+	};
+
+	/// @brief Fit a circle tangent to both legs. A straight course, reversal or
+	/// insufficient leg length has no unique fly-by of the requested radius.
+	template<navigationDetail::Geodetic P>
+	[[nodiscard]] std::optional<TurnArc<P>> turnArc(const P& start, const P& fix, const P& end, navigationDetail::Radius auto radius)
+	{
+		const double r = ranges::Euclidean(radius).raw();
+		if (!(r > 0 && std::isfinite(r)))
+			throw std::domain_error("Invalid turn radius");
+		const auto   inbound = navigationDetail::leg(start, fix), outbound = navigationDetail::leg(fix, end);
+		const auto   course = inbound.finalBearing().template to<degrees<>>();
+		const auto   angle  = wrap180(outbound.initialBearing().template to<degrees<>>() - course);
+		const double sweep  = std::abs(radians<>(angle).value());
+		if (sweep <= 1e-12 || sweep >= std::numbers::pi - 1e-12)
+			return {};
+		const double setback = r * std::tan(sweep / 2);
+		if (setback > std::min(inbound.distance().raw(), outbound.distance().raw()))
+			return {};
+		const auto bisector = course + angle / 2 + degrees<>(std::copysign(90.0, angle.value()));
+		return TurnArc<P>{navigationDetail::advance(fix, inbound.finalBearing(), -setback).destination(),
+		                  navigationDetail::advance(fix, bisector, r / std::cos(sweep / 2)).destination(),
+		                  navigationDetail::advance(fix, outbound.initialBearing(), setback).destination(),
+		                  angle,
+		                  meters<>(r * sweep)};
 	}
 }    // namespace coordinates

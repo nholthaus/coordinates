@@ -13,6 +13,13 @@ namespace
 	concept SameRoute = requires(const Point& p, const T& end) { rhumbDistance(p, end); };
 	static_assert(SameRoute<Point> && !SameRoute<PositionGeodetic<datums::NAD83>>);
 
+	template<class T>
+	concept TurnRadius = requires(const Point& p, T r) { turnArc(p, p, p, r); };
+	static_assert(TurnRadius<ranges::Euclidean> && TurnRadius<units::length::kilometers<>> && !TurnRadius<ranges::Geodesic> && !TurnRadius<double>);
+	template<class T>
+	concept Course = requires(const Point& p, T bearing) { intersection(p, bearing, p, bearing); };
+	static_assert(Course<angles::Azimuth> && Course<degrees<>> && !Course<angles::Turn> && !Course<double>);
+
 	// GeographicLib 2.5, RhumbSolve and GeodSolve -p 10, WGS84.
 	const Point jfk(40.63972222222222_deg, -73.77888888888889_deg, 300.0_m, 2020.0_yr);
 	const Point changi(1.3591666666666669_deg, 103.98944444444444_deg, 0.0_m);
@@ -85,6 +92,99 @@ namespace
 		EXPECT_NEAR(crossTrackDistance(before, a, b).raw(), -110574.3885577988, 1e-5);
 		EXPECT_NEAR(crossTrackDistance(beyond, a, b).raw(), 110574.3885577988, 1e-5);
 		EXPECT_NEAR(pointAlongTrack(a, b, units::length::meters<>(-111319.4907932736)).longitude().raw(), 178.0, 1e-9);
+	}
+
+	TEST(Navigation, IntersectForwardRaysOnTheEllipsoid)
+	{
+		// Independent GeodSolve runs from (42,170) on 30 and 130 degrees,
+		// back along each resulting final bearing. Neither course is cardinal.
+		const Point a(42.746965449611061_deg, 170.586249309795136_deg, 17_m, 2020.0_yr);
+		const Point b(41.258498424133883_deg, 171.161789505252187_deg, 0_m);
+		const auto  crossing = intersection(a, 210.395119209317262_deg, b, 310.771816943853167_deg);
+		ASSERT_TRUE(crossing);
+		EXPECT_NEAR(crossing->latitude().raw(), 42, 1e-8);
+		EXPECT_NEAR(crossing->longitude().raw(), 170, 1e-8);
+		EXPECT_EQ(crossing->altitude(), a.altitude());
+		EXPECT_EQ(crossing->date(), a.date());
+		EXPECT_FALSE(intersection(a, 30.395119209317262_deg, b, 310.771816943853167_deg));
+		const Point origin(0_deg, 0_deg, 0_m), north(1_deg, 0_deg, 0_m);
+		EXPECT_FALSE(intersection(origin, 0_deg, north, 0_deg));
+		EXPECT_FALSE(intersection(origin, 90_deg, north, 90.00000001_deg));
+		EXPECT_FALSE(intersection(origin, 0_deg, Point(0_deg, 180_deg, 0_m), 90_deg));
+		EXPECT_FALSE(intersection(origin, 0_deg, origin, 180_deg));
+		EXPECT_TRUE(intersection(origin, 0_deg, origin, 90_deg));
+
+		// From 65 S, 179 W, GeodSolve along 350 and 240 degrees over
+		// 1280 and 2300 km, respectively. Both return rays cross the seam.
+		const Point c(-53.633234174189752_deg, 177.660502234335326_deg, 0_m);
+		const Point d(-67.325779481069745_deg, 128.766386811311264_deg, 0_m);
+		const auto  distant = intersection(c, 172.886379626049671_deg, d, 108.315950256939502_deg);
+		ASSERT_TRUE(distant);
+		EXPECT_NEAR(distant->latitude().raw(), -65, 1e-8);
+		EXPECT_NEAR(distant->longitude().raw(), -179, 1e-8);
+	}
+
+	TEST(Navigation, RadialMustMeetTheSegment)
+	{
+		const Point start(0_deg, 179_deg, 0_m), end(0_deg, -179_deg, 0_m), fix(-1_deg, 180_deg, 0_m);
+		const auto  hit = radialIntercept(fix, 0_deg, start, end);
+		ASSERT_TRUE(hit);
+		EXPECT_NEAR(hit->latitude().raw(), 0, 1e-8);
+		EXPECT_NEAR(std::abs(hit->longitude().raw()), 180, 1e-8);
+		EXPECT_FALSE(radialIntercept(fix, 180_deg, start, end));
+		EXPECT_FALSE(radialIntercept(Point(-1_deg, -178_deg, 0_m), 0_deg, start, end));
+		EXPECT_FALSE(radialIntercept(Point(-1_deg, 178_deg, 0_m), 0_deg, start, end));
+		EXPECT_FALSE(radialIntercept(fix, 0_deg, start, start));
+		EXPECT_TRUE(radialIntercept(Point(-1_deg, 179_deg, 0_m), 0_deg, start, end));
+		EXPECT_TRUE(radialIntercept(Point(-1_deg, -179_deg, 0_m), 0_deg, start, end));
+	}
+
+	TEST(Navigation, FlyByUsesSignedCourseChangeAndRequiresRoom)
+	{
+		// Right angle in a local azimuthal equidistant plane. The two tangent
+		// points are 1 km from the vertex. GeodSolve at (0,0) gives their fixes
+		// and the centre at azimuth 135 degrees and distance sqrt(2) km.
+		const Point south(-1_deg, 0_deg, 0_m), fix(0_deg, 0_deg, 0_m), north(1_deg, 0_deg, 0_m);
+		const Point east(0_deg, 1_deg, 0_m), west(0_deg, -1_deg, 0_m);
+		const auto  right = turnArc(south, fix, east, 1_km);
+		ASSERT_TRUE(right);
+		EXPECT_NEAR(right->angle.raw(), 90, 1e-10);
+		EXPECT_NEAR(right->length.raw(), 1570.7963267948966, 1e-8);
+		EXPECT_NEAR(right->entry.latitude().raw(), -0.009043694769750, 1e-10);
+		EXPECT_NEAR(right->entry.longitude().raw(), 0, 1e-10);
+		EXPECT_NEAR(right->exit.latitude().raw(), 0, 1e-10);
+		EXPECT_NEAR(right->exit.longitude().raw(), 0.008983152841195, 1e-10);
+		EXPECT_NEAR(right->center.latitude().raw(), -0.009043694732448, 1e-10);
+		EXPECT_NEAR(right->center.longitude().raw(), 0.008983152915298, 1e-10);
+		const auto left = turnArc(south, fix, west, ranges::Euclidean(1000_m));
+		ASSERT_TRUE(left);
+		EXPECT_NEAR(left->angle.raw(), -90, 1e-10);
+		EXPECT_NEAR(left->center.longitude().raw(), -0.008983152915298, 1e-10);
+		EXPECT_FALSE(turnArc(south, fix, east, 120_km));
+		EXPECT_FALSE(turnArc(south, fix, south, 1_km));
+		EXPECT_FALSE(turnArc(south, fix, north, 1_km));
+		EXPECT_THROW((void) turnArc(south, fix, east, 0_m), std::domain_error);
+	}
+
+	TEST(Navigation, TurnThroughNorthAtHighLatitude)
+	{
+		// GeodSolve from the fix along 170 and 20 degrees for 75 and
+		// 80 km. The arrival course is 350 degrees at the fix.
+		const Point start(72.337756354840025_deg, -178.615579387340944_deg, 0_m);
+		const Point fix(73_deg, -179_deg, 43_m, 2020.0_yr);
+		const Point end(73.671822162404453_deg, -178.128409804634913_deg, 0_m);
+		const auto  arc = turnArc(start, fix, end, 1_km);
+		ASSERT_TRUE(arc);
+		EXPECT_NEAR(arc->angle.raw(), 30, 1e-8);
+		EXPECT_NEAR(arc->length.raw(), 523.5987755982989, 1e-6);
+		EXPECT_NEAR(arc->entry.latitude().raw(), 72.997635440233168, 1e-9);
+		EXPECT_NEAR(arc->entry.longitude().raw(), -178.998574969844526, 1e-9);
+		EXPECT_NEAR(arc->exit.latitude().raw(), 73.002256212183411, 1e-9);
+		EXPECT_NEAR(arc->exit.longitude().raw(), -178.997192498453302, 1e-9);
+		EXPECT_NEAR(arc->center.latitude().raw(), 72.999189030856428, 1e-9);
+		EXPECT_NEAR(arc->center.longitude().raw(), -178.968410676025911, 1e-9);
+		EXPECT_EQ(arc->center.date(), fix.date());
+		EXPECT_EQ(arc->center.altitude(), fix.altitude());
 	}
 
 	TEST(Navigation, TurnRadiusAndInvalidCases)
