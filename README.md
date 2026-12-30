@@ -400,13 +400,17 @@ at another date, supply its [velocity](#station-motion).
 
 ### Geodesic (Ellipsoid Surface) Operations
 
-These operations use the reference ellipsoid associated with the position’s datum.
+The inverse solver uses the datum's reference ellipsoid. If the iteration
+fails near antipodes, it returns a spherical approximation. [Check the
+method](docs/navigation.md#when-the-distance-model-matters) with
+`a.inverseTo(b).usedSphericalFallback()` before using a result that requires
+ellipsoidal precision. The distance and bearing shortcuts omit this flag.
 
 - `inverseTo(const PositionGeodetic&)`  
   Returns a geodesic inverse result containing surface distance and bearings.
 
 - `distanceTo(const PositionGeodetic&)`  
-  Returns surface distance along the ellipsoid.
+  Returns the surface distance from the same inverse calculation.
 
 - `initialBearingTo(const PositionGeodetic&)`
 - `finalBearingTo(const PositionGeodetic&)`
@@ -603,7 +607,7 @@ distance cannot be confused with a straight-line distance (a slant range is a st
 
 ```cpp
 LLA a = ..., b = ...;
-ranges::Geodesic  surface = a.geodesicDistanceTo(b);   // arc along the ellipsoid surface
+ranges::Geodesic  surface = a.geodesicDistanceTo(b);   // surface distance
 ranges::Euclidean slant   = a.slantRangeTo(b);         // straight line, observer->target
 ranges::Euclidean euclid  = a.euclideanDistanceTo(b);  // straight line, 3-D (same kind as slant)
 angles::Azimuth   bearing = a.bearingTo(b);            // forward azimuth
