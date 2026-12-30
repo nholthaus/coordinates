@@ -9,7 +9,6 @@ Build with C++23 and link to `coordinates::coordinates`. Enable the [geographic 
 ```cpp
 #include <globe.h>
 #include <array>
-#include <fstream>
 
 using namespace units::literals;
 
@@ -29,13 +28,11 @@ int main()
     earth.draw(track, Color::Red);
 
     const Image frame = earth.render(camera, 3600_s);
-    std::ofstream file("globe.ppm", std::ios::binary);
-    file << "P6\n" << frame.columns() << ' ' << frame.rows() << "\n255\n";
-    const auto& rgb = frame.rgb();
-    file.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
-    return file ? 0 : 1;
+    frame.writePpm("globe.ppm");
 }
 ```
+
+`writePpm` throws `std::runtime_error` if it cannot open the file or finish writing it.
 
 Change `camera.longitude` to turn the globe. A zoom of one fits the body into the shorter image dimension. Increasing zoom magnifies the same central region. The width and height must each be at least two pixels. Each rendered frame owns a row-major RGB image, three bytes per pixel. The next call leaves the previous image intact.
 

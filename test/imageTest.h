@@ -34,8 +34,14 @@
 //	INCLUDES
 //------------------------
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -97,6 +103,29 @@ inline namespace coordinates
 			return count;
 		}
 	};
+
+	TEST_F(ImageTest, writePpmPreservesDimensionsAndBinaryPixels)
+	{
+		const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+		const auto path = std::filesystem::temp_directory_path() / ("coordinates-image-" + std::to_string(id) + ".ppm");
+		Image image(2, 1, Color{0, 10, 255});
+		image.plot({1, 0}, Color{13, 26, 42});
+		image.writePpm(path);
+
+		std::ifstream file(path, std::ios::binary);
+		const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+		file.close();
+		std::filesystem::remove(path);
+		constexpr char expected[] = "P6\n1 2\n255\n\x00\x0a\xff\x0d\x1a\x2a";
+		EXPECT_EQ(bytes, std::string(expected, sizeof(expected) - 1));
+	}
+
+	TEST_F(ImageTest, writePpmReportsAnInaccessibleFile)
+	{
+		const Image image(1, 1);
+		const auto directory = std::filesystem::temp_directory_path();
+		EXPECT_THROW(image.writePpm(directory), std::runtime_error);
+	}
 
 	// The size constructor records rows and columns and sizes the buffer to three bytes per pixel.
 	TEST_F(ImageTest, constructorSetsDimensionsAndBufferSize)

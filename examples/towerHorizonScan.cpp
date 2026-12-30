@@ -43,7 +43,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iostream>
 #include <ranges>
 #include <string>
@@ -68,20 +67,6 @@ struct Beam
 	Pixel      end;    ///< Terrain hit or a direction clipped to the tile edge
 	BeamStatus status;
 };
-
-//----------------------------------------------------------------------------------------------------------------------
-//	FUNCTION: writePpm [static]
-//----------------------------------------------------------------------------------------------------------------------
-/// @brief		Write an image to a binary P6 PPM file (the frame-output plumbing, kept out of the demo loop).
-/// @param[in]	path	the file to write.
-/// @param[in]	image	the image to serialize.
-//----------------------------------------------------------------------------------------------------------------------
-static void writePpm(const std::filesystem::path& path, const Image& image)
-{
-	std::ofstream file(path, std::ios::binary);
-	file << std::format("P6\n{} {}\n255\n", image.columns(), image.rows());
-	file.write(reinterpret_cast<const char*>(image.rgb().data()), static_cast<std::streamsize>(image.rgb().size()));
-}
 
 //----------------------------------------------------------------------------------------------------------------------
 //	FUNCTION: drawFrame [static]
@@ -163,9 +148,13 @@ int main(const int argc, char** argv)
 
 	if (!frameDir.empty())
 		for (const int frame : std::views::iota(0, static_cast<int>(beams.size())))
-			writePpm(frameDir / std::format("frame_{:04}.ppm", frame), drawFrame(footprint, antennaPixel, beams[static_cast<std::size_t>(frame)]));
+		{
+			const auto image = drawFrame(footprint, antennaPixel, beams[static_cast<std::size_t>(frame)]);
+			const auto path  = frameDir / std::format("frame_{:04}.ppm", frame);
+			image.writePpm(path);
+		}
 
-	writePpm(outPath, footprint);
+	footprint.writePpm(outPath);
 
 	const auto hits    = std::ranges::count(beams, BeamStatus::Blocked, &Beam::status);
 	const auto unknown = std::ranges::count(beams, BeamStatus::Unknown, &Beam::status);

@@ -39,6 +39,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <locale>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "color.h"
@@ -76,6 +81,20 @@ inline namespace coordinates
 			[[nodiscard]] int                             rows() const { return m_rows; }
 			[[nodiscard]] int                             columns() const { return m_columns; }
 			[[nodiscard]] const std::vector<std::uint8_t>& rgb() const { return m_rgb; }
+
+			/// Write a binary P6 PPM. Report both an inaccessible path and an incomplete write.
+			void writePpm(const std::filesystem::path& path) const
+			{
+				std::ofstream out(path, std::ios::binary);
+				if (!out)
+					throw std::runtime_error("Image::writePpm: cannot open " + path.string());
+				out.imbue(std::locale::classic());
+				out << "P6\n" << m_columns << ' ' << m_rows << "\n255\n";
+				out.write(reinterpret_cast<const char*>(m_rgb.data()), static_cast<std::streamsize>(m_rgb.size()));
+				out.close();
+				if (!out)
+					throw std::runtime_error("Image::writePpm: cannot write " + path.string());
+			}
 
 			/// Fill the whole image with a single color.
 			void fill(Color c)

@@ -57,7 +57,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <ranges>
@@ -168,20 +167,6 @@ static void drawAirshow(View& view, turns<> phase, Fidelity fidelity)
 }
 
 //----------------------------------------------------------------------------------------------------------------------
-//	FUNCTION: writePpm [static]
-//----------------------------------------------------------------------------------------------------------------------
-/// @brief		Write an image to a binary P6 PPM file (the frame-output plumbing, kept out of the demo loop).
-/// @param[in]	path	the file to write.
-/// @param[in]	image	the image to serialize.
-//----------------------------------------------------------------------------------------------------------------------
-static void writePpm(const std::filesystem::path& path, const Image& image)
-{
-	std::ofstream file(path, std::ios::binary);
-	file << std::format("P6\n{} {}\n255\n", image.columns(), image.rows());
-	file.write(reinterpret_cast<const char*>(image.rgb().data()), static_cast<std::streamsize>(image.rgb().size()));
-}
-
-//----------------------------------------------------------------------------------------------------------------------
 //	FUNCTION: encodeVideo [static]
 //----------------------------------------------------------------------------------------------------------------------
 /// @brief		Encode the rendered frames into a looping MP4 and GIF with ffmpeg, or skip cleanly if it is absent.
@@ -252,7 +237,9 @@ int main(const int argc, char** argv)
 		View view(camera);
 		drawAirshow(view, turns{static_cast<double>(frame) / frameCount}, fidelity);
 
-		writePpm(frameDir / std::format("frame_{:04}.ppm", frame), view.image());
+		const Image& image = view.image();
+		const auto   path  = frameDir / std::format("frame_{:04}.ppm", frame);
+		image.writePpm(path);
 	}
 
 	const char* mode = (fidelity == Fidelity::Articulated) ? "articulated" : (fidelity == Fidelity::Detailed) ? "detailed" : "simple";

@@ -48,7 +48,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -166,11 +165,7 @@ inline namespace coordinates
 			/// Write an image as a binary P6 PPM.
 			void writePpm(const Image& image, const std::string& path) const
 			{
-				std::ofstream out(path, std::ios::binary);
-				if (!out)
-					throw std::runtime_error("HillshadeCanvas::writePpm: cannot open " + path);
-				out << "P6\n" << image.columns() << " " << image.rows() << "\n255\n";
-				out.write(reinterpret_cast<const char*>(image.rgb().data()), static_cast<std::streamsize>(image.rgb().size()));
+				image.writePpm(path);
 			}
 
 		private:
