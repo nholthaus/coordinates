@@ -198,7 +198,8 @@ inline namespace coordinates
 		 * @param[in]	direction	a direction in body-local axes.
 		 * @return		the direction in parent axes.
 		 */
-		constexpr CartesianTuple rotateDirection(const CartesianTuple& direction) const noexcept
+		template<class Unit = units::length::meters<>>
+		[[nodiscard]] constexpr Vector3<Unit> rotateDirection(const Vector3<Unit>& direction) const noexcept
 		{
 			return m_rotation.rotate(direction);
 		}

@@ -191,6 +191,62 @@ inline namespace coordinates
 		EXPECT_FALSE(viewer.sees(aside));    // outside the 5 deg cone
 	}
 
+	template<class Body, class Linear, class Angular>
+	concept CanDifferentiate = requires(const Body& body, Linear a, Angular alpha) { body.derivative(a, alpha); };
+
+	TEST_F(EntityTest, derivativeSeparatesWorldAccelerationAndBodyRate)
+	{
+		using Body = Entity<Wgs>;
+		static_assert(CanDifferentiate<Body, Body::acceleration_type, Body::angular_acceleration_type>);
+		static_assert(!CanDifferentiate<Body, Body::velocity_type, Body::angular_acceleration_type>);
+		static_assert(!CanDifferentiate<Body, Body::acceleration_type, Body::rate_type>);
+		constexpr auto zero = 0_rad / 1_s;
+		constexpr Body::rate_type yaw(zero, zero, 2_rad / 1_s);
+		constexpr auto qd = attitudeDerivative(rotation::Quaternion{}, yaw);
+		static_assert(qd.w.value() == 0 && qd.x.value() == 0 && qd.y.value() == 0 && qd.z.value() == 1);
+
+		// A yawed body rolling about body X has positive Y in q_dot. Swapping factors flips the sign.
+		const Pose pose({}, rotation::EulerAngles(90_deg, 0_deg, 0_deg));
+		const Body aircraft(PositionECEF<Wgs>(6378137_m, 0_m, 0_m), pose,
+		                    {10_mps, 20_mps, 30_mps}, {2_rad / 1_s, zero, zero});
+		const auto d = aircraft.derivative({0_mps / 1_s, 3_mps / 1_s, 0_mps / 1_s},
+		                                   {zero / 1_s, zero / 1_s, -4_rad / 1_s / 1_s});
+		EXPECT_EQ(d.velocity.components().z(), 30_mps);
+		EXPECT_NEAR(d.attitudeRate.w.value(), 0.0, 1e-14);
+		EXPECT_NEAR(d.attitudeRate.x.value(), 0.7071067811865475, 1e-14);
+		EXPECT_NEAR(d.attitudeRate.y.value(), 0.7071067811865475, 1e-14);
+		EXPECT_NEAR(d.attitudeRate.z.value(), 0.0, 1e-14);
+		EXPECT_EQ(d.acceleration.components().y(), 3_mps / 1_s);
+		EXPECT_EQ(d.angularAcceleration.z(), -4_rad / 1_s / 1_s);
+		EXPECT_EQ(aircraft.position().x(), 6378137_m);
+	}
+
+	TEST_F(EntityTest, poseRotatesVelocityAndRateWithoutTranslation)
+	{
+		const Pose pose({100_m, -40_m, 32_m}, rotation::EulerAngles(90_deg, 0_deg, 0_deg));
+		const Vector3 velocity(10_mps, 0_mps, 0_mps);
+		const Vector3 rate(0_rad / 1_s, 2_rad / 1_s, 0_rad / 1_s);
+		const auto v = pose.rotateDirection(velocity);
+		const auto w = pose.rotateDirection(rate);
+		static_assert(std::same_as<decltype(v), decltype(velocity)> && std::same_as<decltype(w), decltype(rate)>);
+		EXPECT_NEAR(v.x().value(), 0.0, 1e-12);
+		EXPECT_NEAR(v.y().value(), 10.0, 1e-12);
+		EXPECT_NEAR(w.x().value(), -2.0, 1e-12);
+		EXPECT_NEAR(w.y().value(), 0.0, 1e-12);
+		EXPECT_NEAR(pose.inverse().rotateDirection(w).y().value(), 2.0, 1e-12);
+		EXPECT_NEAR(pose.inverse().rotateDirection(v).x().value(), 10.0, 1e-12);
+	}
+
+	TEST_F(EntityTest, mountedPositionsKeepTheObservationDate)
+	{
+		Entity<Wgs> aircraft(PositionECEF<Wgs>(6378137_m, 0_m, 0_m, 2024.25_yr));
+		auto& pod    = aircraft.attach(CartesianTuple(0_m, 2_m, 0_m));
+		auto& sensor = pod.attach(CartesianTuple(0_m, 0_m, 3_m));
+		EXPECT_EQ(sensor.position().date(), 2024.25_yr);
+		EXPECT_EQ(sensor.position(aircraft).date(), 2024.25_yr);
+		EXPECT_THROW((void)sensor.derivative(), std::logic_error);
+	}
+
 	// propagate advances position by velocity * dt.
 	TEST_F(EntityTest, propagateAdvancesPositionByVelocity)
 	{

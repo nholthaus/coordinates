@@ -51,6 +51,7 @@
 #include <units.h>
 
 #include <optional>
+#include <stdexcept>
 
 #include "algorithm.h"
 #include "coordinates_fwd.h"
@@ -139,6 +140,17 @@ inline namespace coordinates
 		using frame_type    = coordinateFrames::ECEFFrame<typename traits::datum_traits<Datum>::horizontal_datum>;
 		using velocity_type = VelocityVector<frame_type>;
 		using rate_type     = AngularRateVector<frame_type>;
+		using acceleration_type         = AccelerationVector<frame_type>;
+		using angular_acceleration_type = Vector3<decltype(1_rad / 1_s / 1_s)>;
+
+		/// Time derivatives of position, attitude, linear velocity and body angular rate.
+		struct Derivative
+		{
+			velocity_type             velocity;
+			QuaternionDerivative      attitudeRate;
+			acceleration_type         acceleration;
+			angular_acceleration_type angularAcceleration;
+		};
 
 		//////////////////////////////////////////////////////////////////////////
 		//		CONSTRUCTORS
@@ -238,7 +250,11 @@ inline namespace coordinates
 		{
 			if (m_parent == nullptr)
 				return m_position;
-			position_type worldPosition;
+			// The whole assembly shares the root's observation epoch.
+			const Entity* root = m_parent;
+			while (root->m_parent)
+				root = root->m_parent;
+			position_type worldPosition = root->m_position;
 			worldPosition.setPoint(m_parent->pose().transformPoint(localPose().translation()));
 			return worldPosition;
 		}
@@ -246,8 +262,8 @@ inline namespace coordinates
 		/// The entity's position expressed relative to another entity's frame.
 		[[nodiscard]] constexpr position_type position(const Entity& relativeTo) const
 		{
-			position_type result;
-			result.setPoint(relativeTo.pose().inverse().transformPoint(position().point()));
+			position_type result = position();
+			result.setPoint(relativeTo.pose().inverse().transformPoint(result.point()));
 			return result;
 		}
 
@@ -404,6 +420,16 @@ inline namespace coordinates
 		//////////////////////////////////////////////////////////////////////////
 		//		MOTION
 		//////////////////////////////////////////////////////////////////////////
+
+		/// Differentiate a free body's state. Supply linear acceleration in ECEF and angular
+		/// acceleration in body axes. A rigid mount moves with its parent and has no independent state.
+		[[nodiscard]] constexpr Derivative derivative(const acceleration_type& acceleration = {},
+		                                          const angular_acceleration_type& angularAcceleration = {}) const
+		{
+			if (m_parent)
+				throw std::logic_error("Differentiate the root of the assembly");
+			return {m_velocity, attitudeDerivative(m_pose.rotation(), m_angularRate), acceleration, angularAcceleration};
+		}
 
 		/// Advance the entity by `dt` under its own KINEMATICS: the position steps by the linear velocity, and
 		/// the orientation by the quaternion kinematic equation q_dot = 1/2 q (x) omega (renormalized). Children
