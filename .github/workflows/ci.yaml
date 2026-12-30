@@ -357,6 +357,14 @@ jobs:
               static_assert(back.x().raw() > 6378136.999999 && back.x().raw() < 6378137.000001);
               static_assert(back.y().raw() > -1e-6 && back.y().raw() < 1e-6);
 
+              constexpr LLA start(42_deg, -71_deg, 0_m), end(42_deg, -70_deg, 0_m);
+              static_assert(normalGravity(start).value() > 9.8);
+              constexpr auto air = standardAtmosphere(heights::Geometric{0_m});
+              static_assert(air.pressure.value() == 101325);
+              const auto halfway = fractionAlongTrack(start, end, 0.5);
+              if (std::abs(halfway.longitude().value() + 70.5) > 1e-8)
+                  return 1;
+
               // At latitude and longitude zero, east is +Y and north is +Z.
               const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
               const auto year = units::time::julian_years<>(1.0);

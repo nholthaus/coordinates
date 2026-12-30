@@ -52,7 +52,9 @@ set(PUBLIC_HEADERS
         worldprojections.h
         shoreline.h
         heights.h
+        fields.h
         inertial.h
+        navigation.h
         kinematics.h
         stationMotion.h
         motionPrediction.h

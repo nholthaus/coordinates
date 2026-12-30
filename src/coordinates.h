@@ -67,7 +67,9 @@
 #include <vectorNED.h>
 
 #include <kinematics.h>
+#include <fields.h>
 #include <inertial.h>
+#include <navigation.h>
 #include <stationMotion.h>
 #include <motionPrediction.h>
 #include <reconciliation.h>
