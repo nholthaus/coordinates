@@ -319,6 +319,79 @@ inline namespace coordinates
 		EXPECT_THROW(sensor.propagate(1_s), std::logic_error);
 	}
 
+	TEST_F(EntityTest, relativeReadingsRequireTheSameObserver)
+	{
+		using Body = Entity<Wgs>;
+		using Beam = Ray<Body::observer_frame>;
+		Body a(PositionECEF<Wgs>(6378137_m, 0_m, 0_m, 2024.25_yr));
+		Body b(PositionECEF<Wgs>(6378137_m, 100_m, 0_m, 2024.25_yr));
+		const auto& left = a.attach(CartesianTuple(5_m, 0_m, 0_m));
+		const auto& right = b.attach(CartesianTuple(5_m, 0_m, 0_m));
+		const auto p = left.position(a);
+		const auto q = right.position(b);
+		const auto fromA = left.ray(a);
+		const auto fromB = right.ray(b);
+		EXPECT_EQ(p.point(), q.point());
+		EXPECT_THROW((void)(p == q), std::logic_error);
+		EXPECT_THROW((void)(p - q), std::logic_error);
+		EXPECT_THROW((void)distance(p, q), std::logic_error);
+		EXPECT_THROW((void)distanceSquared(p, q), std::logic_error);
+		EXPECT_THROW((void)p.distance(q), std::logic_error);
+		EXPECT_THROW((void)p.distanceSquared(q), std::logic_error);
+		EXPECT_THROW((void)Beam(p, fromB.direction()), std::logic_error);
+		EXPECT_THROW((void)(p + fromB.direction()), std::logic_error);
+		EXPECT_THROW((void)(fromA.direction() - fromB.direction()), std::logic_error);
+		EXPECT_THROW((void)fromA.direction().dot(fromB.direction()), std::logic_error);
+		EXPECT_THROW((void)(fromA.pointAt(2_m) == fromB.pointAt(2_m)), std::logic_error);
+
+		// Re-express both positions in one observer or in world axes.
+		const auto other = right.position(a);
+		EXPECT_EQ(100_m, distance(p, other));
+		EXPECT_EQ(100_m, distance(left.position(b), q));
+		EXPECT_EQ(100_m, distance(left.position(), right.position()));
+		EXPECT_EQ(10000_m2, distanceSquared(p, other));
+		EXPECT_EQ(100_m, p.distance(other).to<meters<>>());
+		EXPECT_EQ(other, p + (other - p));
+		EXPECT_EQ(p, fromA.origin());
+		const Beam scaled(p, fromA.direction() * units::dimensionless<>(3.0));
+		EXPECT_EQ(1_m, scaled.direction().magnitude());
+		EXPECT_EQ(7_m, scaled.pointAt(2_m).x());
+		EXPECT_EQ(fromA.pointAt(2_m), scaled.pointAt(2_m));
+	}
+
+	TEST_F(EntityTest, observerSnapshotsSurviveCopiesAndPoseChanges)
+	{
+		using Body = Entity<Wgs>;
+		const PositionECEF<Wgs> site(6378137_m, 0_m, 0_m, 2024.25_yr);
+		Body vehicle(site);
+		const auto& observer = vehicle.attach(CartesianTuple(0_m, 0_m, 0_m));
+		const auto& sensor = vehicle.attach(CartesianTuple(5_m, 0_m, 0_m));
+		const auto initial = sensor.position(observer);
+		const auto copy = initial;
+		EXPECT_EQ(initial, copy);
+		vehicle.setVelocity({0_mps, 2_mps, 0_mps});
+		vehicle.propagate(1_s);
+		const auto moved = sensor.position(observer);
+		EXPECT_EQ(initial.date(), moved.date());
+		EXPECT_EQ(initial.point(), moved.point());
+		EXPECT_THROW((void)(initial == moved), std::logic_error);
+		vehicle.setPose(Pose({}, rotation::EulerAngles(90_deg, 0_deg, 0_deg)));
+		EXPECT_THROW((void)(moved - sensor.position(observer)), std::logic_error);
+
+		const auto detached = [&] {
+			Body other(site);
+			const auto& child = other.attach(CartesianTuple(5_m, 0_m, 0_m));
+			return child.ray(other);
+		};
+		const auto old = detached();
+		const auto saved = old;
+		EXPECT_EQ(saved.pointAt(2_m), old.pointAt(2_m));
+		EXPECT_EQ(7_m, saved.pointAt(2_m).x());
+		EXPECT_THROW((void)(saved.origin() == detached().origin()), std::logic_error);
+		Body rotated(site, Pose({}, rotation::EulerAngles(90_deg, 0_deg, 0_deg)));
+		EXPECT_THROW((void)(saved.origin() == sensor.position(rotated)), std::logic_error);
+	}
+
 	TEST_F(EntityTest, lookAnglesKeepSiteEpochAndHorizontalFrame)
 	{
 		const PositionGeodetic<Wgs> site(0_deg, 0_deg, 100_m, 2024.25_yr);

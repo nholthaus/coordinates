@@ -1,6 +1,6 @@
 # Moving displacements to Vector
 
-Use the position’s frame for the new vector. Construct it directly from a legacy displacement to keep its origin and observation date. Existing point subtraction still returns the legacy type.
+Use the position’s frame for the new vector. Construct it directly from a legacy displacement to keep its origin and observation date. Ordinary point subtraction still returns the legacy type. Subtracting two entity-relative positions gives a checked displacement in the observer's axes.
 
 ```cpp
 #include <coordinates.h>
@@ -31,7 +31,19 @@ Here `D` is `datums::WGS84_G1674`, the datum of the short aliases. For another d
 
 ## Moving points
 
-For a Cartesian position, add or subtract a displacement in the same frame using `+`, `-`, `+=` or `-=`. Units convert automatically. A velocity is a different quantity and fails to compile. Local positions and displacements must also share the origin, orientation and observation date. A mismatch throws `std::logic_error`. Explicitly pass `site.date()` when constructing local components. Omitting it selects the datum epoch. Converting a displacement from an existing vector carries its frame data on the same horizontal datum.
+For a Cartesian position, add or subtract a displacement in the same frame using `+`, `-`, `+=` or `-=`. Units convert automatically. A velocity is a different quantity and fails to compile. Local positions and displacements must also share the origin, orientation and observation date. A mismatch throws `std::logic_error`. Explicitly pass `site.date()` when constructing local displacements. Omitting it selects the datum epoch. Converting a displacement from an existing vector carries its frame data on the same horizontal datum.
+
+For local **velocity**, supplying a site also supplies its date unless a fifth argument overrides it. A component-only velocity has no anchor, even if its numeric origin would match the equator at longitude zero. To use an Earth-fixed velocity at a site, assign it to a local velocity already anchored there.
+
+```cpp
+VelocityVector<ECEF::reference_frame> earthFixedVelocity(0_mps, 100_mps, 0_mps);
+earthFixedVelocity.setFrameData(site.frameData());
+VelocityVector<NED::reference_frame> localSpeed(0_mps, 0_mps, 0_mps, site);
+localSpeed = earthFixedVelocity;  // components of the same free vector in the site's axes
+const auto rate = site.transportRate(localSpeed);
+```
+
+Assignment from an identical vector type copies its anchor. To rotate between two different local origins of that type, go through an Earth-fixed velocity. Re-expressing components cannot correct a mismatched observation date or move a measurement to a different station.
 
 ```cpp
 const ENU halfway = start + step / 2; // 11.5 m east, 22 m north, 36 m up

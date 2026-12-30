@@ -47,6 +47,7 @@
 
 #include <concepts>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <units.h>
@@ -59,6 +60,7 @@
 #include "fieldOfView.h"
 #include "frameOfReference.h"
 #include "kinematics.h"
+#include "observer.h"
 #include "pose.h"
 #include "positionECEF.h"
 #include "ray.h"
@@ -71,24 +73,6 @@ inline namespace coordinates
 {
 	using namespace units;
 	using namespace units::literals;
-
-	/// Cartesian axes of a runtime observer. There is no fixed edge to Earth.
-	/// Resolve the actual pose of an entity before using it as a world position.
-	template<class HorizontalDatum>
-	struct ObserverFrame : frameOfReference<HorizontalDatum, ObserverFrame<HorizontalDatum>, CartesianTuple>
-	{
-		static constexpr CartesianTuple convertToBaseFrame(const CartesianTuple& p, const FrameData&) { return p; }
-		static constexpr CartesianTuple convertFromBaseFrame(const CartesianTuple& p, const FrameData&) { return p; }
-	};
-
-	template<class HorizontalDatum, class Derived, class Tuple>
-	struct traits::AxisAccessors<ObserverFrame<HorizontalDatum>, Derived, Tuple> : traits::AxisAccessorBase<Derived, Tuple>
-	{
-		using base = traits::AxisAccessorBase<Derived, Tuple>;
-		[[nodiscard]] constexpr auto x() const { return base::template slot<0>(); }
-		[[nodiscard]] constexpr auto y() const { return base::template slot<1>(); }
-		[[nodiscard]] constexpr auto z() const { return base::template slot<2>(); }
-	};
 
 	//	----------------------------------------------------------------------------
 	//	STRUCT		QuaternionDerivative
@@ -158,6 +142,7 @@ inline namespace coordinates
 		using position_type = PositionECEF<Datum>;
 		using frame_type    = coordinateFrames::ECEFFrame<typename traits::datum_traits<Datum>::horizontal_datum>;
 		using observer_frame = ObserverFrame<typename frame_type::datum_type>;
+		using observer_position = ObserverPosition<typename frame_type::datum_type>;
 		using velocity_type = VelocityVector<frame_type>;
 		using rate_type     = AngularRateVector<frame_type>;
 		using acceleration_type         = AccelerationVector<frame_type>;
@@ -284,9 +269,10 @@ inline namespace coordinates
 		}
 
 		/// The entity's position expressed relative to another entity's frame.
-		[[nodiscard]] constexpr Coordinate<observer_frame, CartesianTuple> position(const Entity& relativeTo) const
+		[[nodiscard]] observer_position position(const Entity& relativeTo) const
 		{
-			return Coordinate<observer_frame, CartesianTuple>(pose(relativeTo).translation(), rootPosition().date());
+			const auto [local, observation] = observeFrom(relativeTo);
+			return observer_position(local.translation(), observation);
 		}
 
 		/// The entity's pose in WORLD coordinates: a root's own pose, or a child's local pose composed up the
@@ -301,9 +287,7 @@ inline namespace coordinates
 		/// The entity's pose expressed relative to another entity's frame.
 		[[nodiscard]] constexpr Pose pose(const Entity& relativeTo) const
 		{
-			if (rootPosition().date() != relativeTo.rootPosition().date())
-				throw std::invalid_argument("Relative poses require the same observation date");
-			return relativeTo.pose().inverse() * pose();
+			return observerPose(relativeTo, rootPosition().date()).inverse() * pose();
 		}
 
 		[[nodiscard]] constexpr const velocity_type& velocity() const { return m_velocity; }       ///< linear velocity (ECEF frame)
@@ -390,7 +374,10 @@ inline namespace coordinates
 		/// The boresight ray expressed in another entity's frame.
 		[[nodiscard]] Ray<observer_frame> ray(const Entity& relativeTo) const
 		{
-			return Ray<observer_frame>::fromPose(pose(relativeTo), CartesianTuple(1_m, 0_m, 0_m), rootPosition().date());
+			const auto [local, observation] = observeFrom(relativeTo);
+			Vector<observer_frame> forward(local.rotateDirection(CartesianTuple(1_m, 0_m, 0_m)));
+			forward.setFrameData(observation);
+			return Ray<observer_frame>({local.translation(), observation}, forward);
 		}
 
 #if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
@@ -552,6 +539,20 @@ inline namespace coordinates
 		}
 
 	private:
+		[[nodiscard]] static constexpr Pose observerPose(const Entity& observer, years<> when)
+		{
+			if (when != observer.rootPosition().date())
+				throw std::invalid_argument("Relative poses require the same observation date");
+			return observer.pose();
+		}
+
+		[[nodiscard]] auto observeFrom(const Entity& observer) const
+		{
+			const auto when = rootPosition().date();
+			const auto world = observerPose(observer, when);
+			return std::pair{world.inverse() * pose(), observerDetail::Observation(observer.m_identity, world, when)};
+		}
+
 		constexpr void requireMotionRoot() const
 		{
 			if (m_parent)
@@ -604,6 +605,7 @@ inline namespace coordinates
 		}
 
 		position_type                        m_position;                    ///< location (world for a root, unused for a child)
+		observerDetail::Identity             m_identity;                    ///< a new entity starts with its own identity
 		Pose                                 m_pose{Pose::identity()};      ///< orientation; for a child, its mount pose in the parent
 		std::optional<FieldOfView>           m_fieldOfView;                 ///< the entity's view cone (none = omnidirectional)
 		velocity_type                        m_velocity{};                  ///< linear velocity in the ECEF frame

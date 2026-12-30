@@ -57,6 +57,7 @@ set(PUBLIC_HEADERS
         egm96gravity.h
         inertial.h
         navigation.h
+        observer.h
         kinematics.h
         stationMotion.h
         motionPrediction.h

@@ -44,6 +44,7 @@
 //------------------------
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <units.h>
 
@@ -134,6 +135,7 @@ inline namespace coordinates
 	///				meridian and prime-vertical radii of curvature of the datum's ellipsoid at the geodetic
 	///				latitude, `h` the height above the ellipsoid, and `(vN, vE)` the north/east ground-velocity
 	///				components. The NED origin retains the height in the position's datum and its observation date.
+	/// @throws		std::invalid_argument if the velocity lacks an origin or its local axes or date differ.
 	/// @throws		std::domain_error at either pole for nonzero east velocity. The meridional limit
 	///				uses the longitude specified by the caller.
 	/// @tparam		GeodeticPoint	a geodetic point type (carries latitude, height, and its datum).
@@ -152,6 +154,20 @@ inline namespace coordinates
 		using meters     = units::length::meters<>;
 
 		const PositionGeodetic<Datum> origin(dispatchers::sphericalComponents(position.point()), position.frameData().date);
+		if (!velocityNED.hasOrigin())
+			throw std::invalid_argument("Transport rate requires a velocity anchored to the site");
+		const auto frame = velocityNED.frameData();
+		if (frame.date != origin.date())
+			throw std::invalid_argument("Transport rate requires matching observation dates");
+
+		// Height changes curvature, but the local axes depend only on latitude and longitude.
+		// Allow for unit conversion roundoff and equivalent longitudes, including at the poles.
+		constexpr double tolerance = 4 * std::numeric_limits<double>::epsilon() * 180;
+		const double dLat = std::get<0>(frame.origin).raw() - origin.latitude().raw();
+		const double dLon = std::remainder(std::get<1>(frame.origin).raw() - origin.longitude().raw(), 360.0);
+		if (!(std::abs(dLat) <= tolerance && std::abs(dLon) <= tolerance))
+			throw std::invalid_argument("Transport rate requires velocity in the site's north, east and down axes");
+
 		const double phi = origin.latitude().template to<units::angle::radians<>>().value();
 		const meters h   = origin.toEllipsoidHeight().template to<meters>();
 

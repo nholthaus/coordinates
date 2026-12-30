@@ -46,7 +46,9 @@
 
 #include <concepts>
 #include <ostream>
+#include <stdexcept>
 #include <tuple>
+#include <type_traits>
 
 #include <units.h>
 
@@ -69,6 +71,10 @@ inline namespace coordinates
 	{
 		namespace detail
 		{
+			// A runtime observer carries its own observation. Ordinary vector storage stays unchanged.
+			template<class Frame>
+			struct vector_data { using type = FrameData; };
+
 			template<class T, class Kind>
 			concept look_angle = units::traits::is_angle_unit_v<T> || std::same_as<T, Kind>;
 
@@ -219,6 +225,9 @@ inline namespace coordinates
 	template<class Frame, class Unit = units::length::meters<>>
 	class Vector
 	{
+		template<class, class> friend class Vector;
+		static constexpr bool tracksOrigin = units::same_dimension<Unit, units::velocity::meters_per_second<>>;
+
 	public:
 		//////////////////////////////////////////////////////////////////////////
 		//		PUBLIC TYPES
@@ -226,7 +235,7 @@ inline namespace coordinates
 
 		using reference_frame = Frame;
 		using tuple_type      = std::tuple<Unit, Unit, Unit>;
-		using frame_data_type = FrameData;
+		using frame_data_type = typename traits::detail::vector_data<Frame>::type;
 		using datum_type      = typename traits::frame_traits<Frame>::datum_type;
 		using unit_type       = Unit;
 		using storage_type    = Vector3<Unit>;
@@ -257,13 +266,23 @@ inline namespace coordinates
 		{
 		}
 
-		/// From components anchored to a geodetic origin (for a local/tangent frame), at an optional date.
+		/// A local velocity inherits its site's observation date. Other quantities keep the datum epoch.
 		template<traits::is_point OriginPoint>
 		    requires(traits::is_local_frame<Frame>)
-		constexpr Vector(Unit x, Unit y, Unit z, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
+		constexpr Vector(Unit x, Unit y, Unit z, const OriginPoint& origin)
+		    : Vector(x, y, z, origin, tracksOrigin ? origin.frameData().date : datum_type::epoch())
+		{
+		}
+
+		/// From components anchored to a geodetic origin at an explicit observation date.
+		template<traits::is_point OriginPoint>
+		    requires(traits::is_local_frame<Frame>)
+		constexpr Vector(Unit x, Unit y, Unit z, const OriginPoint& origin, years<> dateOfObservation)
 		    : m_vector(x, y, z)
 		    , m_frameData(PositionGeodetic<datum_type>(origin).point(), dateOfObservation)
 		{
+			if constexpr (tracksOrigin)
+				m_hasOrigin = true;
 		}
 
 		/// A one-metre ENU direction at the origin's observation date. Azimuth increases clockwise from north.
@@ -296,7 +315,11 @@ inline namespace coordinates
 			if constexpr (std::same_as<SourceFrame, Frame> || traits::detail::common_earth_axes<SourceAxes, TargetAxes> ||
 			              (traits::detail::usesLocalOrigin<SourceFrame>() && traits::detail::usesLocalOrigin<Frame>() &&
 			               std::same_as<traits::detail::axes_datum_t<SourceFrame>, datum_type>))
+			{
 				m_frameData = other.frameData();
+				if constexpr (tracksOrigin && requires { other.hasOrigin(); })
+					m_hasOrigin = other.hasOrigin();
+			}
 			*this = other;
 		}
 
@@ -342,9 +365,17 @@ inline namespace coordinates
 		constexpr void setVector(Args... args) { m_vector = storage_type(std::move(args)...); }
 
 		[[nodiscard]] constexpr frame_data_type frameData() const { return m_frameData; }
-		constexpr void                          setFrameData(const frame_data_type& frameData) { m_frameData = frameData; }
+		constexpr void setFrameData(const frame_data_type& frameData)
+		{
+			m_frameData = frameData;
+			if constexpr (tracksOrigin)
+				m_hasOrigin = true;
+		}
 
-		/// Date of observation (relevant only when converting between datums).
+		/// An explicit local velocity anchor survives a change of units or a round trip through ECEF.
+		[[nodiscard]] constexpr bool hasOrigin() const requires(tracksOrigin) { return m_hasOrigin; }
+
+		/// Date of observation.
 		[[nodiscard]] constexpr years<> date() const { return m_frameData.date; }
 
 		//////////////////////////////////////////////////////////////////////////
@@ -370,6 +401,14 @@ inline namespace coordinates
 			const auto c = m_vector.cross(productOperand(other));
 			Vector<Frame, typename decltype(c)::unit_type> result(c.x(), c.y(), c.z());
 			result.setFrameData(m_frameData);
+			// Crossing with a dimensionless direction cannot supply a missing velocity anchor.
+			if constexpr (decltype(result)::tracksOrigin)
+			{
+				if constexpr (tracksOrigin)
+					result.m_hasOrigin = m_hasOrigin;
+				else if constexpr (requires { other.hasOrigin(); })
+					result.m_hasOrigin = other.hasOrigin();
+			}
 			return result;
 		}
 
@@ -428,9 +467,14 @@ inline namespace coordinates
 		friend std::ostream& operator<<(std::ostream& os, const Vector& v) { return os << v.m_vector; }
 
 	private:
-		[[nodiscard]] constexpr bool sameBasis(const FrameData& other) const
+		[[nodiscard]] constexpr bool sameBasis(const frame_data_type& other) const
 		{
-			if constexpr (!traits::detail::usesLocalOrigin<Frame>())
+			if constexpr (!std::same_as<frame_data_type, FrameData>)
+			{
+				requireSameFrameData(m_frameData, other, "Vector observation mismatch");
+				return true;
+			}
+			else if constexpr (!traits::detail::usesLocalOrigin<Frame>())
 				return true;
 			else if constexpr (traits::detail::earth_axes<Frame>)
 				return traits::detail::sameAxes(other, m_frameData);
@@ -441,8 +485,11 @@ inline namespace coordinates
 		template<class V>
 		constexpr void requireCompatibleFrame(const V& other) const
 		{
-			if constexpr (traits::detail::usesLocalOrigin<Frame>())
+			if constexpr (traits::detail::usesLocalOrigin<Frame>() || !std::same_as<frame_data_type, FrameData>)
 				requireSameFrameData(m_frameData, other.frameData(), "Vector frame mismatch");
+			if constexpr (tracksOrigin && traits::detail::usesLocalOrigin<Frame>() && requires { other.hasOrigin(); })
+				if (m_hasOrigin != other.hasOrigin())
+					throw std::logic_error("Cannot combine anchored and unanchored local velocities");
 		}
 
 		template<class V>
@@ -458,6 +505,15 @@ inline namespace coordinates
 
 		storage_type    m_vector;       ///< the frame-agnostic component algebra
 		frame_data_type m_frameData;    ///< origin (for a local frame) + observation date
+
+		// Zero latitude, longitude and height are valid even at the datum epoch.
+		struct NoOrigin {};
+#if __has_cpp_attribute(msvc::no_unique_address)
+		[[msvc::no_unique_address]]
+#else
+		[[no_unique_address]]
+#endif
+		std::conditional_t<tracksOrigin, bool, NoOrigin> m_hasOrigin{};
 	};
 
 	//======================================================
