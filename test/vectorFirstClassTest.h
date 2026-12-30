@@ -412,6 +412,49 @@ inline namespace coordinates
 		EXPECT_UNITS_NEAR(-drift, remote.z(), 1.0e-24_mps);
 	}
 
+	TEST_F(VectorFirstClassTest, smallVelocityAcrossDatums)
+	{
+		using Mount = BodyFrame<ENUFrame<Wgs>, Offset<23_m, -7_m, 3_m>>;
+		using Speed = units::velocity::meters_per_second<>;
+		using Nad   = Vector<ECEFFrame<horizontalDatums::NAD83>, Speed>;
+		Vector<Mount, Speed> up(0_mps, 0_mps, 1.0e-10_mps);
+		up.setFrameData(FrameData(SphericalTuple(42_deg, -71_deg, 0_m), 2024_yr));
+		const Vector<VecECEF::reference_frame, Speed> earth = up;
+		const Vector<Mount, decltype(1_mm / 1_s)>    scaled = up;
+
+		// Apply the 2024 NAD83 scale and position-vector rotations to the geodetic normal
+		// (cos(lat) cos(lon), cos(lat) sin(lon), sin(lat)). No translation or station motion.
+		const auto check = [](const auto& source)
+		{
+			Nad target;
+			target.setFrameData(FrameData(2024_yr));
+			target = source;
+			EXPECT_UNITS_NEAR(2.419442900443969e-11_mps, target.x(), 1.0e-24_mps);
+			EXPECT_UNITS_NEAR(-7.026571581916176e-11_mps, target.y(), 1.0e-24_mps);
+			EXPECT_UNITS_NEAR(6.691306871445557e-11_mps, target.z(), 1.0e-24_mps);
+		};
+		check(up);
+		check(earth);
+		check(scaled);
+	}
+
+	TEST_F(VectorFirstClassTest, datumEdgesUseTheirOwnObservationDates)
+	{
+		// East at 90 degrees east is down at longitude zero. The ties through ITRF2008
+		// have scale only after dropping translations, -2.94 ppb ascending and -0.58 ppb descending.
+		struct Source final : horizontalDatums::ITRS2000 {};
+		Vector<ENUFrame<Source>> east(1.0e-12_m, 0_m, 0_m);
+		east.setFrameData(FrameData(SphericalTuple(0_deg, 90_deg, 50_m), 2020_yr));
+		Vector<NEDFrame<datums::ITRS2014>> local;
+		const FrameData axes(SphericalTuple(0_deg, 0_deg, 20_m), 2030_yr);
+		local.setFrameData(axes);
+		local = east;
+		EXPECT_EQ(axes, local.frameData());
+		EXPECT_UNITS_NEAR(0_m, local.north(), 1.0e-26_m);
+		EXPECT_UNITS_NEAR(0_m, local.east(), 1.0e-26_m);
+		EXPECT_UNITS_NEAR(1.0e-12_m * (1 - 2.94e-9) * (1 - 0.58e-9), local.down(), 1.0e-26_m);
+	}
+
 	TEST_F(VectorFirstClassTest, siblingMountsStopAtTheirSharedParent)
 	{
 		using Parent = BodyFrame<ENUFrame<Wgs>, Attitude<37_deg, 12_deg, 43_deg>>;

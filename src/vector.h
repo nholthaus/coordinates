@@ -31,10 +31,9 @@
 // frame -- the free-vector counterpart to `Coordinate<Frame, Tuple>`. It composes the frame-agnostic
 // `Vector3<Unit>` (the algebra + optional Eigen interop) with a frame tag and the frame data (the
 // origin a local/tangent frame is anchored to, and the observation date). It satisfies the `is_vector`
-// concept and converts between frames by ROTATION ONLY: a free vector has no position, so a frame change
-// rotates its components but never translates them. Fixed mounts and local and Earth-fixed axes on the
-// same horizontal datum use rotations directly, without propagating a vector between dates. Other paths use
-// the difference of two transformed points.
+// concept. A free vector has no position. Fixed mounts and local axes rotate its components, and datum
+// changes apply the Helmert rotation and scale without translating the vector. This is a change of
+// basis only, even for a velocity. Custom frames can use the difference of two transformed points.
 //
 //--------------------------------------------------------------------------------------------------
 
@@ -102,6 +101,38 @@ inline namespace coordinates
 			concept common_earth_axes = earth_axes<From> && earth_axes<To> &&
 			    std::same_as<ecef_horizontal_datum_t<axes_datum_t<From>>, ecef_horizontal_datum_t<axes_datum_t<To>>>;
 
+			// Only rotation and scale and their rates act on a free vector. A user datum can be final.
+			template<class Datum>
+			struct vector_coefficients : horizontal_datum_traits<Datum>
+			{
+				static constexpr auto epoch() { return Datum::epoch(); }
+				static constexpr auto tx() { return 0_m; }
+				static constexpr auto ty() { return 0_m; }
+				static constexpr auto tz() { return 0_m; }
+				static constexpr auto s() { return Datum::s(); }
+				static constexpr auto rx() { return Datum::rx(); }
+				static constexpr auto ry() { return Datum::ry(); }
+				static constexpr auto rz() { return Datum::rz(); }
+				static constexpr auto dtx() { return meters_per_year{}; }
+				static constexpr auto dty() { return meters_per_year{}; }
+				static constexpr auto dtz() { return meters_per_year{}; }
+				static constexpr auto ds() { return Datum::ds(); }
+				static constexpr auto drx() { return Datum::drx(); }
+				static constexpr auto dry() { return Datum::dry(); }
+				static constexpr auto drz() { return Datum::drz(); }
+			};
+
+			// Follow the same ECEF graph and observation dates, dropping translations on every edge.
+			template<class Datum>
+			struct vector_ecef_frame : ECEFFrame<vector_coefficients<Datum>>
+			{
+				using datum_type      = Datum;
+				using base_frame_type = vector_ecef_frame<typename horizontal_datum_traits<Datum>::reference_frame>;
+			};
+
+			template<class Frame>
+			using vector_ecef = vector_ecef_frame<ecef_horizontal_datum_t<axes_datum_t<Frame>>>;
+
 			// Only strip fixed mounts. A custom child can supply its own conversion policy.
 			template<class Frame>
 			struct unmounted { using type = Frame; };
@@ -132,9 +163,9 @@ inline namespace coordinates
 				if (from == to)
 					return v;
 
-			if constexpr (traits::detail::common_earth_axes<From, To>)
+			if constexpr (traits::detail::earth_axes<From> && traits::detail::earth_axes<To>)
 			{
-				if constexpr (traits::is_local_frame<From> && traits::is_local_frame<To>)
+				if constexpr (traits::detail::common_earth_axes<From, To> && traits::is_local_frame<From> && traits::is_local_frame<To>)
 				{
 					if (traits::detail::sameAxes(from, to))
 					{
@@ -144,14 +175,16 @@ inline namespace coordinates
 						else
 							return NEDFrame<Datum>::convertToBaseFrame(v, from);
 					}
-					return To::rotateFromECEF(From::rotateToECEF(v, from), to);
 				}
-				else if constexpr (traits::is_local_frame<From>)
-					return From::rotateToECEF(v, from);
-				else if constexpr (traits::is_local_frame<To>)
-					return To::rotateFromECEF(v, to);
-				else
-					return v;
+
+				auto xyz = v;
+				if constexpr (traits::is_local_frame<From>)
+					xyz = From::rotateToECEF(v, from);
+				if constexpr (!traits::detail::common_earth_axes<From, To>)
+					xyz = convert<traits::detail::vector_ecef<From>, traits::detail::vector_ecef<To>>(xyz, from, to);
+				if constexpr (traits::is_local_frame<To>)
+					return To::rotateFromECEF(xyz, to);
+				return xyz;
 			}
 			else if constexpr (traits::detail::mounted<From> &&
 			                   (!traits::detail::mounted<To> || traits::detail::depth<From>::value >= traits::detail::depth<To>::value))
@@ -178,8 +211,8 @@ inline namespace coordinates
 	//  ----------------------------------------------------------------------------
 	///	@brief		A directed quantity expressed in a coordinate frame: the frame-tagged geometric vector.
 	///	@details	Composes `Vector3<Unit>` (the unit-typed algebra + opt-in Eigen interop) with a frame
-	///				tag and frame data (origin + date). It is a FREE vector: a frame change rotates its
-	///				components but never translates them. Satisfies the `is_vector` concept and interoperates with the frame graph.
+	///				tag and frame data (origin + date). A frame change applies only the linear part of
+	///				the transformation. Satisfies the `is_vector` concept and interoperates with the frame graph.
 	///	@tparam		Frame	the frame of reference the vector is expressed in.
 	///	@tparam		Unit	the component quantity type (defaults to `meters<>`).
 	//  ----------------------------------------------------------------------------
@@ -268,7 +301,7 @@ inline namespace coordinates
 		}
 
 		//////////////////////////////////////////////////////////////////////////
-		//		FRAME CONVERSION (rotation only)
+		//		FRAME CONVERSION (no translation)
 		//////////////////////////////////////////////////////////////////////////
 
 		/// Express the source vector in this frame, preserving the destination anchor and observation date.
