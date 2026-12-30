@@ -87,6 +87,81 @@ namespace
 		EXPECT_UNITS_EQ(100.0_m, std::get<2>(g.point()));
 	}
 
+	template<class P, class... Args>
+	concept acceptsComponents = requires(P& p, Args... args) { p.setPoint(args...); };
+
+	template<class P, class A>
+	concept acceptsLatitude = requires(P& p, A value) { p.setLatitude(value); };
+
+	template<class P, class H>
+	concept acceptsAltitude = requires(P& p, H value) { p.setAltitude(value); };
+
+	static_assert(!std::constructible_from<LLA, angles::Longitude, angles::Latitude, meters<>>);
+	static_assert(!std::constructible_from<LLA, angles::Azimuth, degrees<>, meters<>>);
+	static_assert(!std::constructible_from<LLA, degrees<>, angles::Latitude, meters<>>);
+	static_assert(!std::constructible_from<LLA, degrees<>, degrees<>, ranges::Euclidean, years<>>);
+	static_assert(!std::constructible_from<LLA, degrees<>, degrees<>, heights::Orthometric>);
+	static_assert(!std::constructible_from<AER, angles::Azimuth, angles::Elevation, ranges::Geodesic, LLA>);
+	static_assert(!std::constructible_from<AER, degrees<>, degrees<>, meters<>, angles::Longitude, angles::Latitude, meters<>>);
+	static_assert(!acceptsComponents<LLA, angles::Longitude, angles::Latitude, meters<>>);
+	static_assert(!acceptsComponents<LLA, degrees<>, degrees<>, ranges::Euclidean>);
+	static_assert(!acceptsComponents<AER, angles::Latitude, degrees<>, meters<>>);
+	static_assert(!acceptsLatitude<LLA, angles::Azimuth>);
+	static_assert(!acceptsAltitude<LLA, ranges::Euclidean>);
+	static_assert(!acceptsAltitude<LLA, heights::Orthometric>);
+	static_assert(!acceptsAltitude<PositionGeodetic<datums::WGS84_G1674_MSL>, heights::Ellipsoidal>);
+
+	static_assert([] {
+		LLA p(10_deg, 20_deg, 15_m);
+		p.setLatitude({});
+		p.setAltitude({});
+		p.setPoint(p.latitude(), p.longitude(), p.altitude());
+		return p.latitude().value() == 0 && p.longitude().value() == 20 && p.altitude().value() == 0;
+	}());
+
+	TEST_F(CoordinateTest, namedComponentsRetainTheirMeaningAcrossStorageUnits)
+	{
+		const LLA site(30_deg, -45_deg, 100_ft);
+		PositionGeodetic<Wgs, radians, feet> stored(site.latitude(), site.longitude(), site.altitude(), 2020_yr);
+		const auto [lat, lon, height] = stored.point();
+		EXPECT_UNITS_NEAR(30_deg, lat, 1e-12_deg);
+		EXPECT_UNITS_NEAR(-45_deg, lon, 1e-12_deg);
+		EXPECT_UNITS_NEAR(100_ft, height, 1e-10_ft);
+		stored.setPoint(site.latitude(), 0_rad, 50_ft);
+		EXPECT_UNITS_EQ(0_deg, stored.longitude());
+		EXPECT_UNITS_NEAR(15.24_m, stored.altitude(), 1e-10_m);
+		stored.setLatitude(angles::Latitude{15_deg});
+		stored.setLongitude(site.longitude());
+		stored.setAltitude(site.altitude());
+		EXPECT_UNITS_NEAR(15_deg, stored.latitude(), 1e-12_deg);
+		EXPECT_UNITS_NEAR(-45_deg, stored.longitude(), 1e-12_deg);
+		EXPECT_UNITS_NEAR(30.48_m, stored.altitude(), 1e-10_m);
+		EXPECT_UNITS_EQ(2020_yr, stored.date());
+
+		const PositionGeodetic<datums::WGS84_G1674_MSL> msl(site.latitude(), site.longitude(), heights::Orthometric{8_m});
+		EXPECT_UNITS_EQ(8_m, msl.altitude());
+	}
+
+	TEST_F(CoordinateTest, taggedLookAnglesAndOriginComponents)
+	{
+		const LLA site(30_deg, -45_deg, 100_ft);
+		const AER look(90_deg, 0_deg, 25_m, site);
+		PositionAER<Wgs, radians, feet> stored(look.azimuth(), 0_rad, look.range(), site, 2020_yr);
+		EXPECT_UNITS_NEAR(90_deg, stored.azimuth(), 1e-12_deg);
+		EXPECT_UNITS_NEAR(25_m, stored.range(), 1e-10_m);
+		stored.setPoint(look.azimuth(), look.elevation(), look.range());
+		stored.setAzimuth(angles::Azimuth{180_deg});
+		stored.setElevation(angles::Elevation{10_deg});
+		stored.setRange(ranges::Euclidean{30_m});
+		const AER copy(stored.azimuth(), stored.elevation(), stored.range(),
+		               site.latitude(), site.longitude(), site.altitude(), stored.date());
+		EXPECT_UNITS_NEAR(180_deg, copy.azimuth(), 1e-12_deg);
+		EXPECT_UNITS_NEAR(10_deg, copy.elevation(), 1e-12_deg);
+		EXPECT_UNITS_NEAR(30_m, copy.range(), 1e-10_m);
+		EXPECT_EQ(site.point(), copy.origin().point());
+		EXPECT_UNITS_EQ(2020_yr, copy.date());
+	}
+
 	// The converting constructor runs the frame pipeline: an ECEF coordinate built from a geodetic one must
 	// match the legacy PositionECEF-from-LLA truth (WGS84, from the existing positionGeodetic test data).
 	TEST_F(CoordinateTest, convertingConstructorMatchesLegacy)

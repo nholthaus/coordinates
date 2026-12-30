@@ -93,6 +93,12 @@ inline namespace coordinates
 	template<class Frame, class Tuple, class FrameDataType>
 	class Coordinate : public traits::AxisAccessors<Frame, Coordinate<Frame, Tuple, FrameDataType>, Tuple>
 	{
+		template<std::size_t I>
+		using axis = traits::detail::axis_input<Frame, Tuple, I>;
+
+		template<std::size_t I>
+		using origin_axis = traits::detail::axis_input<coordinateFrames::Geodetic3DFrame<typename traits::frame_traits<Frame>::datum_type>, SphericalTuple, I>;
+
 	public:
 		//////////////////////////////////////////////////////////////////////////
 		//		PUBLIC TYPES
@@ -114,31 +120,12 @@ inline namespace coordinates
 		{
 		}
 
-		/// From the axis components (forwarded into the tuple) at the datum epoch, or from the axis components
-		/// plus a trailing observation date. Accepts exactly `tuple_size` component values, or `tuple_size`
-		/// values followed by a `years<>` date; the date-carrying case splits the last argument off the pack.
-		/// The first argument must itself be a component (convertible to slot 0), so a `(wholePoint, origin,
-		/// date)` local-frame call is NOT mistaken for three components and instead resolves to the tuple-origin
-		/// constructor.
-		template<class First, class... Rest>
-		    requires((sizeof...(Rest) + 1 == std::tuple_size_v<Tuple>
-		              || (sizeof...(Rest) + 1 == std::tuple_size_v<Tuple> + 1
-		                  && std::same_as<std::remove_cvref_t<std::tuple_element_t<sizeof...(Rest), std::tuple<First, Rest...>>>, years<>>))
-		             && std::convertible_to<First, std::tuple_element_t<0, Tuple>>
-		             && (!heights::is_above_ground_level<Rest> && ...))
-		explicit constexpr Coordinate(First first, Rest... rest)
+		/// Accept ordinary units or the matching named quantities, with an optional observation date.
+		template<std::same_as<years<>> Date = years<>>
+		explicit constexpr Coordinate(axis<0> c0, axis<1> c1, axis<2> c2, Date date = datum_type::epoch())
+		    : m_point(c0.value, c1.value, c2.value)
+		    , m_frameData(date)
 		{
-			auto packed = std::forward_as_tuple(std::move(first), std::move(rest)...);
-			if constexpr (sizeof...(Rest) + 1 == std::tuple_size_v<Tuple>)
-			{
-				m_point     = std::make_from_tuple<Tuple>(std::move(packed));
-				m_frameData = frame_data_type(datum_type::epoch());
-			}
-			else
-			{
-				m_point     = [&]<std::size_t... I>(std::index_sequence<I...>) { return Tuple(std::get<I>(std::move(packed))...); }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
-				m_frameData = frame_data_type(std::get<std::tuple_size_v<Tuple>>(std::move(packed)));
-			}
 		}
 
 		/// From a tuple value at an optional observation date.
@@ -163,9 +150,9 @@ inline namespace coordinates
 		template<class Dataset>
 		    requires std::same_as<Frame, coordinateFrames::Geodetic3DFrame<datum_type>> &&
 		             requires(const Dataset& source) { terrainDetail::groundFor<datum_type>(source); }
-		explicit Coordinate(slot_type<0> lat, slot_type<1> lon, const heights::AboveGroundLevel<Dataset>& agl,
+		explicit Coordinate(axis<0> lat, axis<1> lon, const heights::AboveGroundLevel<Dataset>& agl,
 		                    years<> date = datum_type::epoch())
-		    : Coordinate(lat, lon, terrainDetail::resolveHeight<datum_type>(lat, lon, agl), date)
+		    : Coordinate(lat, lon, terrainDetail::resolveHeight<datum_type>(lat.value, lon.value, agl), date)
 		{
 		}
 
@@ -173,13 +160,12 @@ inline namespace coordinates
 		using local_origin_type = PositionGeodetic<datum_type>;
 
 		/// Local components plus the origin's geodetic (latitude, longitude, altitude) and an optional date.
-		/// The components are the frame's three axis slot types, so the trailing arguments are ordinary,
-		/// fully-deducible parameters (no pack in a non-deduced position).
 		template<class Frame_ = Frame>
 		    requires(traits::is_local_frame<Frame_>)
-		constexpr Coordinate(slot_type<0> c0, slot_type<1> c1, slot_type<2> c2, degrees<> latitude0, degrees<> longitude0, meters<> altitude0, years<> dateOfObservation = datum_type::epoch())
-		    : m_point(c0, c1, c2)
-		    , m_frameData(SphericalTuple(latitude0, longitude0, altitude0), dateOfObservation)
+		constexpr Coordinate(axis<0> c0, axis<1> c1, axis<2> c2, origin_axis<0> latitude0, origin_axis<1> longitude0,
+		                     origin_axis<2> altitude0, years<> dateOfObservation = datum_type::epoch())
+		    : m_point(c0.value, c1.value, c2.value)
+		    , m_frameData(SphericalTuple(latitude0.value, longitude0.value, altitude0.value), dateOfObservation)
 		    , m_hasOrigin(true)
 		{
 		}
@@ -187,8 +173,8 @@ inline namespace coordinates
 		/// Local components plus the origin (any point convertible to the geodetic origin) and an optional date.
 		template<traits::is_point OriginPoint>
 		    requires(traits::is_local_frame<Frame>)
-		constexpr Coordinate(slot_type<0> c0, slot_type<1> c1, slot_type<2> c2, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
-		    : m_point(c0, c1, c2)
+		constexpr Coordinate(axis<0> c0, axis<1> c1, axis<2> c2, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
+		    : m_point(c0.value, c1.value, c2.value)
 		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
 		    , m_hasOrigin(true)
 		{
@@ -385,9 +371,7 @@ inline namespace coordinates
 		constexpr void setPoint(tuple_type&& point) { m_point = std::move(point); }
 
 		/// Set the point from its individual axis components, converting each into the tuple's stored unit.
-		template<class... Components>
-		    requires(sizeof...(Components) == std::tuple_size_v<Tuple>)
-		constexpr void setPoint(Components... components) { m_point = Tuple(std::move(components)...); }
+		constexpr void setPoint(axis<0> c0, axis<1> c1, axis<2> c2) { m_point = Tuple(c0.value, c1.value, c2.value); }
 
 		constexpr void setFrameData(const frame_data_type& frameData) { setFrameData(frame_data_type(frameData)); }
 		constexpr void setFrameData(frame_data_type&& frameData)

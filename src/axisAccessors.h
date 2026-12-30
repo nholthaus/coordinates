@@ -74,6 +74,22 @@ inline namespace coordinates
 			concept kind_or_unit = std::same_as<T, Kind> ||
 			                       (units::UnitType<T> && std::convertible_to<T, typename Kind::unit_type>);
 
+			// Check the frame's axis before dropping a quantity tag. Plain units convert directly to
+			// the storage unit, including custom scales such as radians and feet.
+			template<class Frame, class Tuple, std::size_t I>
+			struct axis_input
+			{
+				using unit = std::tuple_element_t<I, Tuple>;
+				unit value{};
+
+				constexpr axis_input() = default;
+				constexpr axis_input(std::convertible_to<unit> auto v) : value(v) {}
+
+				template<units::KindType K>
+				    requires std::same_as<K, typename frame_axes<Frame>::template component<I>>
+				constexpr axis_input(K v) : value(v.template to<unit>()) {}
+			};
+
 			// Optional algorithms are defined after the point and vector types. Resolve each call
 			// by argument-dependent lookup at use, with the same constraints as the free function.
 #define COORDINATES_BIND_ALGORITHM(name) \
@@ -212,6 +228,11 @@ inline namespace coordinates
 		template<class Datum, class Derived, class Tuple>
 		struct AxisAccessors<coordinateFrames::Geodetic3DFrame<Datum>, Derived, Tuple> : SiteAccessors<Derived, Tuple>
 		{
+		private:
+			template<std::size_t I>
+			using input = detail::axis_input<coordinateFrames::Geodetic3DFrame<Datum>, Tuple, I>;
+
+		public:
 			using base = AxisAccessorBase<Derived, Tuple>;
 
 			[[nodiscard]] constexpr angles::Latitude  latitude() const { return angles::Latitude(base::template slot<0>()); }
@@ -219,9 +240,9 @@ inline namespace coordinates
 			[[nodiscard]] constexpr angles::Longitude longitude() const { return angles::Longitude(base::template slot<1>()); }
 			[[nodiscard]] constexpr heights::kind_for<Datum> altitude() const { return heights::kind_for<Datum>(base::template slot<2>()); }
 
-			constexpr void setLatitude(typename base::template slot_type<0> v) { base::template setSlot<0>(v); }
-			constexpr void setLongitude(typename base::template slot_type<1> v) { base::template setSlot<1>(v); }
-			constexpr void setAltitude(typename base::template slot_type<2> v) { base::template setSlot<2>(v); }
+			constexpr void setLatitude(input<0> v) { base::template setSlot<0>(v.value); }
+			constexpr void setLongitude(input<1> v) { base::template setSlot<1>(v.value); }
+			constexpr void setAltitude(input<2> v) { base::template setSlot<2>(v.value); }
 
 			/// Geocentric latitude on the reference ellipsoid at this geodetic latitude. Ignores altitude.
 			[[nodiscard]] angles::Geocentric geocentricLatitude() const
@@ -384,13 +405,18 @@ inline namespace coordinates
 		template<class HorizontalDatum, class Derived, class Tuple>
 		struct AxisAccessors<coordinateFrames::AERFrame<HorizontalDatum>, Derived, Tuple> : AxisAccessorBase<Derived, Tuple>
 		{
+		private:
+			template<std::size_t I>
+			using input = detail::axis_input<coordinateFrames::AERFrame<HorizontalDatum>, Tuple, I>;
+
+		public:
 			using base = AxisAccessorBase<Derived, Tuple>;
 			[[nodiscard]] constexpr angles::Azimuth   azimuth() const { return angles::Azimuth(base::template slot<0>()); }
 			[[nodiscard]] constexpr angles::Elevation elevation() const { return angles::Elevation(base::template slot<1>()); }
 			[[nodiscard]] constexpr ranges::Euclidean range() const { return ranges::Euclidean(base::template slot<2>()); }
-			constexpr void setAzimuth(typename base::template slot_type<0> v) { base::template setSlot<0>(v); }
-			constexpr void setElevation(typename base::template slot_type<1> v) { base::template setSlot<1>(v); }
-			constexpr void setRange(typename base::template slot_type<2> v) { base::template setSlot<2>(v); }
+			constexpr void setAzimuth(input<0> v) { base::template setSlot<0>(v.value); }
+			constexpr void setElevation(input<1> v) { base::template setSlot<1>(v.value); }
+			constexpr void setRange(input<2> v) { base::template setSlot<2>(v.value); }
 
 			/// Look angles (azimuth, elevation, range) of a target as seen from an observer. Azimuth/elevation/
 			/// range are inherently observer-relative, so this makes the observer explicit: it builds the AER
