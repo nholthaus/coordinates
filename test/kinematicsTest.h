@@ -35,6 +35,7 @@
 //------------------------
 
 #include <gtest/gtest.h>
+#include <numbers>
 
 #include "gtest_units.h"
 #include "kinematics.h"
@@ -141,6 +142,112 @@ inline namespace coordinates
 		EXPECT_NEAR(-east, x.value(), 1e-15);
 		EXPECT_NEAR(0.0, y.value(), 1e-15);
 		EXPECT_NEAR(std::sqrt(2.0) * north, z.value(), 1e-15);
+	}
+
+	TEST_F(KinematicsTest, localAxesMatchIndependentComponents)
+	{
+		// ECEF (2, -3, 5) projected onto the geodetic axes. At a pole the supplied
+		// longitude selects the meridian, so these axes still have a definite orientation.
+		constexpr double q = std::numbers::sqrt2 / 2;
+		struct Control { degrees<> latitude, longitude; double north, east, down, cosLat, sinLat; };
+		constexpr Control controls[]{
+			{0_deg, 0_deg, 5, -3, -2, 1, 0},
+			{45_deg, 90_deg, 8 * q, -2, -2 * q, q, q},
+			{-45_deg, -90_deg, 8 * q, 2, 2 * q, q, -q},
+			{90_deg, 0_deg, -2, -3, -5, 0, 1},
+			{-90_deg, 90_deg, -3, -2, 5, 0, -1}
+		};
+		for (const auto& p : controls)
+		{
+			SCOPED_TRACE(p.latitude.raw());
+			const PositionGeodetic<Wgs> site(p.latitude, p.longitude, 450_m, 2026.25_yr);
+			const FrameData frame(site.point(), site.date());
+			const auto check = [&]<class Unit>(Unit) {
+				using Ecef = Vector<ECEFFrame<WgsH>, Unit>;
+				using Ned  = Vector<NEDFrame<Wgs>, Unit>;
+				using Enu  = Vector<ENUFrame<Wgs>, Unit>;
+				Ecef input(Unit(2), Unit(-3), Unit(5));
+				input.setFrameData(frame);
+				const Ned ned(input);
+				const Enu enu(input);
+				EXPECT_NEAR(p.north, ned.components().x().raw(), 1e-14);
+				EXPECT_NEAR(p.east, ned.components().y().raw(), 1e-14);
+				EXPECT_NEAR(p.down, ned.components().z().raw(), 1e-14);
+				EXPECT_NEAR(p.east, enu.components().x().raw(), 1e-14);
+				EXPECT_NEAR(p.north, enu.components().y().raw(), 1e-14);
+				EXPECT_NEAR(-p.down, enu.components().z().raw(), 1e-14);
+				EXPECT_EQ(frame, ned.frameData());
+				EXPECT_EQ(frame, enu.frameData());
+				for (const Ecef& back : {Ecef(ned), Ecef(enu), Ecef(Enu(ned)), Ecef(Ned(enu))})
+				{
+					EXPECT_NEAR(2, back.components().x().raw(), 1e-14);
+					EXPECT_NEAR(-3, back.components().y().raw(), 1e-14);
+					EXPECT_NEAR(5, back.components().z().raw(), 1e-14);
+					EXPECT_EQ(frame, back.frameData());
+				}
+			};
+			check(units::velocity::meters_per_second<>{});
+			check(units::acceleration::meters_per_second_squared<>{});
+
+			AngularRateVector<NEDFrame<Wgs>> rate;
+			rate.setFrameData(frame);
+			rate = earth::angularVelocity<WgsH>();
+			constexpr double omega = 7.292115e-5;
+			EXPECT_NEAR(omega * p.cosLat, rate.components().x().raw(), 1e-18);
+			EXPECT_NEAR(0, rate.components().y().raw(), 1e-18);
+			EXPECT_NEAR(-omega * p.sinLat, rate.components().z().raw(), 1e-18);
+			EXPECT_EQ(frame, rate.frameData());
+
+			// The positive 2 omega x v term for a due-east velocity. In a rotating
+			// observer's equations its negative gives the apparent acceleration.
+			const NedV east(0_mps, 100_mps, 0_mps, site, site.date());
+			const auto acceleration = coriolisAcceleration(rate, east);
+			EXPECT_NEAR(200 * omega * p.sinLat, acceleration.components().x().raw(), 1e-16);
+			EXPECT_NEAR(0, acceleration.components().y().raw(), 1e-16);
+			EXPECT_NEAR(200 * omega * p.cosLat, acceleration.components().z().raw(), 1e-16);
+			EXPECT_EQ(frame, acceleration.frameData());
+		}
+	}
+
+	template<class Point, class Velocity>
+	concept transportInputs = requires(Point point, Velocity velocity) { transportRate(point, velocity); };
+
+	TEST_F(KinematicsTest, mixedUnitsAndSouthernTransport)
+	{
+		const PositionGeodetic<Wgs, radians, feet> site(radians<>(-45_deg), radians<>(90_deg), 100_ft, 2019.25_yr);
+		const PositionGeodetic<Wgs> origin(-45_deg, 90_deg, 30.48_m, 2019.25_yr);
+		const NedV v(50_mps, 100_mps, 25_mps, origin, origin.date());
+		static_assert(transportInputs<decltype(site), NedV>);
+		static_assert(!transportInputs<PositionAER<Wgs>, NedV>); // angle, angle, length is also a look direction
+		const auto rate = transportRate(site, v);
+		const double north = 100 / (6388838.290121148 + 30.48);
+		EXPECT_NEAR(north, rate.components().x().raw(), 1e-15);
+		EXPECT_NEAR(-50 / (6367381.815619548 + 30.48), rate.components().y().raw(), 1e-15);
+		EXPECT_NEAR(north, rate.components().z().raw(), 1e-15);
+		EXPECT_NEAR(-45, std::get<0>(rate.frameData().origin).raw(), 1e-12);
+		EXPECT_NEAR(90, std::get<1>(rate.frameData().origin).raw(), 1e-12);
+		EXPECT_NEAR(30.48, std::get<2>(rate.frameData().origin).raw(), 1e-12);
+		EXPECT_EQ(site.date(), rate.date());
+	}
+
+	TEST_F(KinematicsTest, polarTransport)
+	{
+		const PositionGeodetic<Wgs> nearby(89.999_deg, 45_deg, 15_m);
+		const NedV nearbyEast(0_mps, 10_mps, 0_mps, nearby);
+		// The 89.999-degree parallel has a radius of about 111.694 m.
+		EXPECT_NEAR(-0.08953013, transportRate(nearby, nearbyEast).components().z().raw(), 1e-8);
+		for (auto latitude : {90_deg, -90_deg})
+		{
+			const PositionGeodetic<Wgs> site(latitude, 45_deg, 15_m, 2023_yr);
+			const NedV meridian(10_mps, 0_mps, 0_mps, site, site.date());
+			const auto rate = transportRate(site, meridian);
+			EXPECT_DOUBLE_EQ(0, rate.components().x().raw());
+			EXPECT_NEAR(-10 / (6399593.625758493 + 15), rate.components().y().raw(), 1e-15);
+			EXPECT_DOUBLE_EQ(0, rate.components().z().raw());
+			EXPECT_EQ(meridian.frameData(), rate.frameData());
+			const NedV east(0_mps, 10_mps, 0_mps, site, site.date());
+			EXPECT_THROW((void)transportRate(site, east), std::domain_error);
+		}
 	}
 
 	TEST_F(KinematicsTest, coriolisTerm)

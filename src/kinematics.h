@@ -43,6 +43,8 @@
 //	INCLUDES
 //------------------------
 
+#include <cmath>
+#include <stdexcept>
 #include <units.h>
 
 #include "frameOfReference.h"
@@ -114,13 +116,15 @@ inline namespace coordinates
 	///				meridian and prime-vertical radii of curvature of the datum's ellipsoid at the geodetic
 	///				latitude, `h` the height above the ellipsoid, and `(vN, vE)` the north/east ground-velocity
 	///				components. The NED origin retains the height in the position's datum and its observation date.
+	/// @throws		std::domain_error at either pole for nonzero east velocity. The meridional limit
+	///				uses the longitude specified by the caller.
 	/// @tparam		GeodeticPoint	a geodetic point type (carries latitude, height, and its datum).
 	/// @param[in]	position	the geodetic position (supplies latitude, height, and the ellipsoid).
 	/// @param[in]	velocityNED	the ground velocity expressed in the NED axes at `position`.
 	/// @return		omega_en as an NED-frame `AngularRateVector`.
 	//------------------------------------------------------------------------------------------------------
-	template<class GeodeticPoint>
-	    requires(traits::is_point<GeodeticPoint>)
+	template<traits::is_point GeodeticPoint>
+	    requires std::same_as<typename GeodeticPoint::reference_frame, Geodetic3DFrame<typename GeodeticPoint::reference_frame::datum_type>>
 	[[nodiscard]] auto transportRate(const GeodeticPoint& position,
 	                                 const VelocityVector<coordinateFrames::NEDFrame<typename traits::point_traits<GeodeticPoint>::reference_frame::datum_type>>& velocityNED)
 	{
@@ -129,7 +133,7 @@ inline namespace coordinates
 		using RadPerSec  = units::angular_velocity::radians_per_second<>;
 		using meters     = units::length::meters<>;
 
-		const PositionGeodetic<Datum> origin(position.point(), position.frameData().date);
+		const PositionGeodetic<Datum> origin(dispatchers::sphericalComponents(position.point()), position.frameData().date);
 		const double phi = origin.latitude().template to<units::angle::radians<>>().value();
 		const meters h   = origin.toEllipsoidHeight().template to<meters>();
 
@@ -143,13 +147,17 @@ inline namespace coordinates
 		const double vN = std::get<0>(velocityNED.vector()).value();
 		const double vE = std::get<1>(velocityNED.vector()).value();
 
+		// An eastward track needs a longitude rate. At the pole no finite rate can supply it.
+		if (vE != 0 && std::abs(origin.latitude().raw()) == 90)
+			throw std::domain_error("Eastward transport rate is undefined at a pole");
+
 		const double Nh = (N + h).value();
 		const double Mh = (M + h).value();
 
 		return AngularRateVector<coordinateFrames::NEDFrame<Datum>>(
 		        RadPerSec(vE / Nh),
 		        RadPerSec(-vN / Mh),
-		        RadPerSec(-vE * std::tan(phi) / Nh),
+		        RadPerSec(vE == 0 ? 0 : -vE * std::tan(phi) / Nh),
 		        origin,
 		        origin.date());
 	}
