@@ -12,6 +12,16 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- Assign a direct geodesic result to its position type for the endpoint.
+  Use `auto` to keep both the endpoint and the arrival bearing.
+- Add a frame-matched `Vector` displacement directly to a Cartesian point.
+  Named vector axes preserve the component units. Local frame mismatches
+  now throw `std::logic_error` in both debug and release builds.
+- Pass a horizontal velocity directly to `propagate`, and a body-to-ECEF
+  quaternion directly to `Entity`. Use `sensor.ray(direction)` for a mounted
+  look direction or `sensor.worldAngularRate()` for its Earth-fixed rate.
+- Write a raster with `image.writePpm(path)`.
+
 - A local [GeoTIFF terrain source](docs/geotiff.md) supports Copernicus DEM surface
   heights and other explicitly referenced WGS84 grids. GDAL is optional.
 - `GeodesicInverseResult::usedSphericalFallback()` identifies approximate inverse

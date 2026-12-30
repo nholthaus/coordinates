@@ -30,8 +30,10 @@ Optional Digital Terrain Elevation Data (DTED) support enables terrain-aware ele
 ### Example: Why Strongly Typed Coordinates Matter
 
 ```cpp
-PositionECEF ecef = ...;
-PositionENU  enu  = ...;
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const ECEF ecef = target;
+const ENU enu(target, observer);
 
 // This will not compile: the frames are physically incompatible.
 auto d = ecef - enu;
@@ -183,9 +185,11 @@ Different point types may use different representations, but they can still refe
 #### Example: Same Location in Multiple Frames
 
 ```cpp
-PositionGeodetic geo  = ...;
-PositionECEF     ecef = geo;
-PositionENU      enu  = geo;
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const ECEF fixed = target;
+const ENU local(target, observer);
+const NED northEastDown = local;
 ```
 
 ---
@@ -336,7 +340,12 @@ For the angle of an elevated point from Earth's center, convert it to ECEF and u
 
 `toOrthometricHeight()` uses the current vertical datum. An ellipsoid alone supplies
 no geoid correction. To express an ellipsoidal `LLA` position `gps` relative to EGM96,
-enable that model and use `PositionGeodetic<datums::WGS84_G1674_MSL>(gps).altitude()`.
+enable that model and let the destination datum select the correction.
+
+```cpp
+const PositionGeodetic<datums::WGS84_G1674_MSL> mapped = gps;
+const auto height = mapped.altitude();
+```
 
 ---
 
@@ -373,7 +382,14 @@ These operations use the reference ellipsoid associated with the position’s da
 - `finalBearingTo(const PositionGeodetic&)`
 
 - `destination(azimuth, distance)`  
-  Computes a destination point along the ellipsoid.
+  Assign the result to a position to keep just the endpoint. Use `auto` for the endpoint and arrival bearing.
+
+```cpp
+const LLA start(42_deg, -71_deg, 23_m, 2024.5_yr);
+const LLA next = start.destination(90_deg, 1_km);
+```
+
+The endpoint retains the starting altitude and date.
 
 ---
 
@@ -489,11 +505,12 @@ rigid-transform types:
   live vehicle pose (`sensorPose = vehiclePose * Pose::from<Mount>()`).
 
 ```cpp
-// A wing-mounted sensor on a moving aircraft.
-ECEF cg = ...;                                   // aircraft centre of gravity, updated live
-Pose plane = Pose::at(cg, EulerAngles(yaw, pitch, roll));
-using Mount = Offset<0.5_m, 3.2_m, -0.1_m>;      // fixed sensor offset in body axes
-ECEF sensor = (plane * Pose::from<Mount>()).transformPoint(ECEF(0_m, 0_m, 0_m));
+// The aircraft owns the mount and supplies its position and date.
+const LLA site(42_deg, -71_deg, 6000_m, 2024.5_yr);
+Entity<datums::WGS84_G1674> aircraft(site);
+auto& sensor = aircraft.attach(CartesianTuple(0.5_m, 3.2_m, -0.1_m));
+const ECEF location = sensor.position();
+const auto beam = sensor.ray();
 ```
 
 ---
@@ -533,20 +550,17 @@ In these cases, the compiler is allowed to perform the conversion automatically.
 
 ### Characteristics of Implicit Conversions
 
-Implicit conversions:
-
-- Preserve physical location exactly
-- Require no observer, origin, or auxiliary context
-- Do not discard information
-- Are guaranteed to be reversible
+The destination type selects the frame and units. An existing local position carries
+its origin, so changing from ENU to NED can reuse it. For a new local frame, supply
+the observer once. Accuracy depends on the model, source data and numeric precision.
 
 ---
 
 ### Example: Geodetic to Earth-Centered Cartesian
 
 ```cpp
-PositionGeodetic geo = ...;
-PositionECEF     ecef = geo;
+const LLA geo(42_deg, -71_deg, 23_m);
+const ECEF ecef = geo;
 ```
 
 This conversion is unambiguous: both representations describe the same absolute physical location
@@ -567,25 +581,25 @@ angles::Azimuth   bearing = a.bearingTo(b);            // forward azimuth
 
 ---
 
-### Example: Chained Implicit Conversions
+### Example: Choose the local axes
 
 ```cpp
-PositionGeodetic geo = ...;
-
-PositionECEF ecef = geo;
-PositionNED  ned  = ecef;
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const NED local(target, observer);
+const ENU eastNorthUp = local;
+const AER look = local;
 ```
 
-Each step preserves physical meaning. The intermediate representation is explicit in the type
-system, even if it is elided in user code.
+All three local positions describe the same target from the same observer.
 
 ---
 
 ### Example: Mixing Representations in Algorithms
 
 ```cpp
-PositionGeodetic a = ...;
-PositionECEF     b = ...;
+const LLA a(42_deg, -71_deg, 23_m);
+const ECEF b(6378137_m, 0_m, 0_m);
 
 auto d = distance(a, b);
 ```
@@ -612,11 +626,9 @@ compute them without specifying that observer.
 ### Example: Absolute to Observer-Relative
 
 ```cpp
-PositionGeodetic observer = ...;
-PositionGeodetic target  = ...;
-
-// Explicit construction required
-PositionAER aer = PositionAER::fromObserver(observer, target);
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const AER aer(target, observer);
 ```
 
 This conversion cannot be implicit because the observer is not inherent to the target.
@@ -630,10 +642,9 @@ Local ENU and NED frames are defined relative to an explicit origin.
 ### Example: Global to Local Frame
 
 ```cpp
-PositionGeodetic origin = ...;
-PositionGeodetic target = ...;
-
-PositionENU local(target, origin);
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const ENU local(target, observer);
 ```
 
 The origin defines the orientation and position of the local frame.
@@ -647,7 +658,7 @@ Implicit conversions are expressed using assignment or copy-initialization synta
 ### Example: Assignment Conversion
 
 ```cpp
-PositionECEF ecef;
+ECEF ecef;
 ecef = geo;
 ```
 
@@ -660,7 +671,7 @@ The assignment expresses a conversion, not a mutation of the original object.
 All conversions produce new value objects. The source object is never modified.
 
 ```cpp
-PositionECEF ecef = geo;   // geo remains unchanged
+const ECEF ecef = geo;   // geo remains unchanged
 ```
 
 This allows conversions to be composed safely and used freely in multithreaded contexts.
@@ -700,7 +711,7 @@ auto msl = point.altitude();            // heights::Orthometric (deduced from th
 auto hae = point.toEllipsoidHeight();   // heights::Ellipsoidal (undulation added)
 
 // The two heights are distinct types: `msl + hae` is a compile error. Unwrap to operate in plain units:
-meters<> altitudeMSL = point.toOrthometricHeight().to<meters<>>();
+meters<> altitudeMSL = msl.to<meters<>>();
 ```
 
 ---
@@ -774,13 +785,15 @@ Entity<datums::WGS84_G1674> aircraft(ECEF(6378137_m, 0_m, 0_m));
 const auto linear = 2_mps / 1_s;
 const auto roll = 1_rad / 1_s / 1_s;
 const auto change = aircraft.derivative({linear, {}, {}}, {roll, {}, {}});
-const auto rate = aircraft.pose().rotateDirection(aircraft.angularRate().components());
+const auto rate = aircraft.worldAngularRate();
 ```
 
 `change.velocity` and `change.acceleration` use ECEF axes.
 `change.attitudeRate` is the derivative of the body-to-parent quaternion,
 using the Hamilton product in the order ½ q ⊗ ω. As with `angularRate()`,
 the components of `change.angularAcceleration` use body axes.
+`worldAngularRate()` gives the assembly's angular rate in Earth-fixed axes.
+A rigidly attached sensor has the same world rate even if it faces another direction.
 `rotateDirection` rotates components without adding translation or lever-arm
 motion. Use `tangentialVelocity` for a fixed offset. Differentiate the
 root of a rigid assembly. The existing `propagate(dt)` takes a first-order
@@ -821,12 +834,12 @@ using namespace units::literals;
 const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
 const auto year = units::time::julian_years<>(1.0);
 const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
-const auto predicted = propagate(station, drift.at(station), 2022.0_yr);
+const auto predicted = propagate(station, drift, 2022.0_yr);
 // predicted.y() is 0.040 m and predicted.z() is -0.020 m.
 ```
 
 The `years<>` dates label decimal epochs. A difference of one means one Julian year
-(365.25 days). `drift.at(station)` rotates the east and north rates into ECEF once at the
+(365.25 days). `propagate` recognizes `HorizontalVelocity` and rotates east and north into ECEF once at the
 starting position. The result keeps the position's frame and length units. For a rate in
 millimetres per Julian year, pass `2.0_mm / year` as a component of `VelocityVector` or
 `HorizontalVelocity`. The duration `1_yr` is 365 days. Use an ellipsoid-backed datum like
@@ -1127,8 +1140,8 @@ The most common geometric query is the straight-line (Euclidean) distance betwee
 #### Example: Distance Between Two Points
 
 ```cpp
-PositionGeodetic a = ...;
-PositionECEF     b = ...;
+const LLA a(42_deg, -71_deg, 23_m);
+const ECEF b(6378137_m, 0_m, 0_m);
 
 auto d = a.distance(b);
 ```
@@ -1179,10 +1192,9 @@ an observer and a target.
 #### Example: Look Angles Between Points
 
 ```cpp
-PositionGeodetic observer = ...;
-PositionGeodetic target  = ...;
-
-PositionAER aer = PositionAER::fromObserver(observer, target);
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const AER aer(target, observer);
 
 auto az = aer.azimuth();
 auto el = aer.elevation();
@@ -1200,10 +1212,9 @@ Points may be projected into a local tangent frame for relative computations.
 #### Example: Projecting Into a Local ENU Frame
 
 ```cpp
-PositionGeodetic origin = ...;
-PositionGeodetic target = ...;
-
-PositionENU local(target, origin);
+const LLA observer(42_deg, -71_deg, 23_m);
+const LLA target(42.01_deg, -71_deg, 150_m);
+const ENU local(target, observer);
 
 auto e = local.east();
 auto n = local.north();
@@ -1221,8 +1232,8 @@ Many helper functions accept points in different frames and representations.
 #### Example: Mixed-Frame Usage
 
 ```cpp
-PositionGeodetic a = ...;
-PositionECEF     b = ...;
+const LLA a(42_deg, -71_deg, 23_m);
+const ECEF b(6378137_m, 0_m, 0_m);
 
 auto d = distance(a, b);
 ```

@@ -1,6 +1,6 @@
 # Choosing a Coordinates interface
 
-Start with the expression a caller would write. Keep one implementation of the calculation. A named member can forward to it when the object already supplies the information it needs.
+Start with the expression a caller would write. Prefer assignment, construction and arithmetic. If the caller needs a calculation, aim for one function call. When the example extracts components, changes their units and rebuilds an object, check whether the types already supply those choices. Keep one implementation of the calculation.
 
 ```cpp
 #include <coordinates.h>
@@ -8,6 +8,9 @@ using namespace units::literals;
 
 const LLA departure(42_deg, -71_deg, 23_m), arrival(42_deg, -70_deg, 12_m);
 const ECEF earthFixed = departure;
+const LLA next = departure.destination(90_deg, 1_km);
+const ENU offset(arrival, departure);
+const NED northEastDown = offset;
 const auto chord = departure.slantRangeTo(arrival);
 const auto arc = departure.geodesicDistanceTo(arrival);
 const auto route = departure.inverseTo(arrival);
@@ -17,9 +20,15 @@ const auto halfway = fractionAlongTrack(departure, arrival, 0.5);
 ## Changing how a value is expressed
 
 - Use the converting constructor or assignment for a position. Supply the destination's origin and date when they matter. The [frame graph](../src/frameOfReference.h) owns the transformation.
-- Use the quantity's own `to<Unit>()` for a change of scale. A generic `position.to<TargetFrame>()` was proposed in the [original design](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/API-form-policy.md). The existing constructor covers the usual case.
+- For ordinary units use the destination type, for example `const feet<> height = 2_m;`. Use `to<Unit>()` when intentionally removing a quantity kind. A generic `position.to<TargetFrame>()` was proposed in the [original design](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/API-form-policy.md). The existing constructor covers the usual case.
 - Use a named member when a conversion needs the position's datum, such as `departure.geocentricLatitude()` or `departure.toEllipsoidHeight()`. Preserve a missing height correction as an error.
 - A free vector rotates without translating. For a velocity, distinguish [changing axes and changing observer](../README.md#motion-and-routes).
+
+## Making the usual path short
+
+- Carry the frame through arithmetic. A position plus a displacement reads `start + step`. Ask for `step.east()` when a component is needed.
+- A station supplies its own axes in `propagate(station, drift, epoch)`. The type of `drift` distinguishes east and north rates from an Earth-fixed velocity.
+- A typed position takes the endpoint of `departure.destination(bearing, distance)`. Use `auto` when the arrival bearing matters too. Preserve errors and alternative outcomes on operations such as terrain visibility.
 
 ## Measuring a relationship
 
