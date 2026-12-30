@@ -110,10 +110,10 @@ inline namespace coordinates
 		/// Maximum participants including the caller. Zero uses hardware concurrency.
 		std::size_t threadCount = 0;
 
-		/// Apply ellipsoid blocking as an early-out before any terrain work.
+		/// Use a curved height profile and stop at the reference ellipsoid.
 		bool useEarthCurvature = true;
 
-		/// When true, do the cheap ellipsoid test first.
+		/// Report an ellipsoid obstruction before sampling terrain. Otherwise a terrain hit takes priority.
 		bool preferFastEarlyOut = true;
 
 		/// Tint strength for overlay images (0..1). Typical: 0.35
@@ -160,8 +160,8 @@ inline namespace coordinates
 		{
 			PositionGeodetic<Datum> hit;          ///< Hit point in the observer's geodetic datum
 			meters<T>               range;        ///< Surface distance to the hit point (not slant range)
-			meters<T>               rayHeight;    ///< Ray height (MSL) at intersection
-			meters<T>               ground;       ///< Terrain height (MSL) at intersection
+			meters<T>               rayHeight;    ///< Ray height in the terrain reference at intersection
+			meters<T>               ground;       ///< Ground height in the terrain reference at intersection
 		};
 
 		//----------------------------------
@@ -330,11 +330,14 @@ inline namespace coordinates
 
 			// The physical ECEF chord is only a valid limb test for an unrefracted sightline.
 			const bool refracted = factor.raw() != 1;
-			if (!refracted && m_opt.useEarthCurvature && m_opt.preferFastEarlyOut)
+			bool blockedByLimb = false;
+			if (!refracted && m_opt.useEarthCurvature)
 			{
 				if constexpr (!terrainDetail::hasCorrection<Vertical>)
 					return std::unexpected(TerrainError::ConversionUnavailable);
-				else if (!lineOfSightEllipsoid(tgt))
+				else
+					blockedByLimb = !lineOfSightEllipsoid(tgt);
+				if (blockedByLimb && m_opt.preferFastEarlyOut)
 					return Visibility::BlockedByEllipsoid;
 			}
 
@@ -342,17 +345,15 @@ inline namespace coordinates
 			const auto r    = path.distance().template to<meters<T>>();
 			// A vertical sightline has no intervening surface track to sample.
 			if (r <= meters<T>{0})
-				return Visibility::Clear;
+				return blockedByLimb ? Visibility::BlockedByEllipsoid : Visibility::Clear;
 
 			// Aim through the target using the very same height model as the terrain samples.
 			// A chord elevation from ECEF would include curvature even in flat mode.
-			using Ellipsoid = typename Datum::reference_ellipsoid;
-			const auto observer = refracted ? terrainHeight_<Ellipsoid>(m_observerGeodetic) : terrainHeight_(m_observerGeodetic);
-			const auto destination = refracted ? terrainHeight_<Ellipsoid>(tgt) : terrainHeight_(tgt);
+			const auto observer = profileHeight_(m_observerGeodetic);
+			const auto destination = profileHeight_(tgt);
 			if (!observer || !destination)
 				return std::unexpected(observer ? destination.error() : observer.error());
 			const auto rise = curvatureRise_(r, factor);
-			bool blockedByLimb = false;
 			if (refracted)
 			{
 				// The parabolic profile crosses the limb when the endpoint horizons do not meet:
@@ -403,6 +404,7 @@ inline namespace coordinates
 		 * Elevation is above the local horizon (0=level, +90=straight up).
 		 *
 		 * The returned range is the along-surface distance used in geodesicDirect.
+		 * A vertical ray hits at zero surface range if the ground lies ahead of the observer.
 		 *
 		 * @param[in] azimuth   Azimuth (0=North, 90=East)
 		 * @param[in] elevation Elevation above local horizon
@@ -430,6 +432,14 @@ inline namespace coordinates
 
 		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> tryTerrainIntersection(degrees<T> azimuth, degrees<T> elevation, meters<T> maxRange) const
 		{
+			const auto observer = profileHeight_(m_observerGeodetic);
+			if (!observer)
+				return std::unexpected(observer.error());
+
+			// Allow for roundoff when an ECEF direction is rotated back into the local axes.
+			if (std::abs(std::abs(elevation.raw()) - 90) <= 4 * std::numeric_limits<T>::epsilon() * 90)
+				return verticalIntersection_(elevation, maxRange, *observer);
+
 			std::optional<meters<T>> cap;
 			if (m_opt.useEarthCurvature)
 			{
@@ -438,9 +448,6 @@ inline namespace coordinates
 				else
 					cap = ellipsoidCapRange_(azimuth, elevation);
 			}
-			const auto observer = terrainHeight_(m_observerGeodetic);
-			if (!observer)
-				return std::unexpected(observer.error());
 			return terrainAlongPath_(azimuth, tan(elevation), cap ? min(maxRange, *cap) : maxRange, *observer);
 		}
 
@@ -699,6 +706,35 @@ inline namespace coordinates
 			    point.altitude().template to<meters<>>());
 		}
 
+		// Curved profiles follow the ellipsoid. Flat profiles stay in the terrain reference.
+		[[nodiscard]] TerrainResult<meters<T>> profileHeight_(const PositionGeodetic<Datum>& point) const
+		{
+			return m_opt.useEarthCurvature ? terrainHeight_<typename Datum::reference_ellipsoid>(point) : terrainHeight_(point);
+		}
+
+		// A vertical ray has no surface track to march and no finite slope.
+		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> verticalIntersection_(degrees<T> elevation, meters<T> maxRange, meters<T> observer) const
+		{
+			if (!(min(maxRange, m_opt.maxRange) > 0_m))
+				return std::nullopt;
+			const auto ground = observerGround_();
+			if (!ground)
+				return std::unexpected(ground.error());
+			auto point = m_observerGeodetic;
+			const auto altitude = terrainDetail::convertHeight<GroundReference, Vertical>(
+			    point.latitude().template to<degrees<>>(), point.longitude().template to<degrees<>>(), *ground);
+			if (!altitude)
+				return std::unexpected(altitude.error());
+			const auto delta = *altitude - point.altitude().template to<meters<>>();
+			if (elevation < 0_deg ? delta >= 0_m : delta <= 0_m)
+				return std::nullopt;
+			// A crossing of the ellipsoid before the ground caps a curved ray.
+			if (m_opt.useEarthCurvature && observer.raw() * (observer + delta).raw() < 0)
+				return std::nullopt;
+			point.setAltitude(*altitude);
+			return TerrainHit{point, {}, *ground, *ground};
+		}
+
 		// Relative to the curved surface a level ray rises by s^2 / (2R).
 		[[nodiscard]] meters<T> curvatureRise_(meters<T> range, EarthRadiusFactor factor) const
 		{
@@ -735,8 +771,7 @@ inline namespace coordinates
 		    const degrees<T> azimuth, const T slope, meters<T> limit, meters<T> observer,
 		    const PositionGeodetic<Datum>* target = nullptr, EarthRadiusFactor factor = EarthRadiusFactor{1}) const
 		{
-			if (limit > m_opt.maxRange)
-				target = nullptr;
+			const bool reachesTarget = target && limit <= m_opt.maxRange;
 			limit = min(limit, m_opt.maxRange);
 			if (!(limit > 0.0_m))
 				return std::nullopt;
@@ -747,6 +782,10 @@ inline namespace coordinates
 
 			const auto growth   = std::max(1.0, m_opt.bracketGrowth);
 			auto       step     = max(1.0_m, m_opt.initialBracketStep);
+			// A steep, flat-mode ray has no ellipsoid cap to bound the initial drop.
+			// Limit it to one step so that bisection can still resolve the hit height.
+			if (!target && !m_opt.useEarthCurvature && slope < -1)
+				step /= -slope;
 
 			meters<T>                 lower{};
 			auto                      range = min(limit, step);
@@ -755,7 +794,7 @@ inline namespace coordinates
 			for (;;)
 			{
 				// Use the exact endpoint on tile edges instead of round-tripping through a geodesic.
-				auto point = target && range == limit ? *target : coordinates::geodesicDirect(m_observerGeodetic, azimuth, range).destination();
+				auto point = reachesTarget && range == limit ? *target : coordinates::geodesicDirect(m_observerGeodetic, azimuth, range).destination();
 				const auto lat = point.latitude().template to<degrees<T>>();
 				const auto lon = point.longitude().template to<degrees<T>>();
 				const auto sample = groundAt_(lat, lon);
@@ -764,7 +803,7 @@ inline namespace coordinates
 				const auto ground = *sample;
 
 				auto height = observer + range * slope + curvatureRise_(range, factor);
-				if (factor.raw() != 1)
+				if (m_opt.useEarthCurvature)
 				{
 					// Evaluate the geoid at each sample to express the ellipsoidal profile in the terrain reference.
 					const auto local = terrainDetail::convertHeight<typename Datum::reference_ellipsoid, GroundReference>(lat, lon, height);

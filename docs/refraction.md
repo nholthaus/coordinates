@@ -31,6 +31,8 @@ The opaque reference surface blocks the path when the distance exceeds `sqrt(2 R
 
 Terrain samples use the same modeled height, converted to the terrain's vertical reference at each sample. Choose a sampling step small enough to resolve the obstructions of interest. A gap between samples can hide a ridge. An unavailable sample, missing height conversion or incomplete search can leave the decision unresolved. A reported slant range is the straight ECEF distance to the obstruction.
 
+The geometric path also uses ellipsoidal heights for the curved profile. At each sample, the local geoid height connects that profile to terrain elevations. In flat mode the entire profile stays in the terrain's height reference. For a ray aimed straight down, a hit directly below the observer has zero surface range. Use the slant range to measure the vertical separation.
+
 ## Numerical checks
 
 On a synthetic WGS 84 equatorial track with both endpoints 10 m above the ellipsoid, a 24 km path over level ground is blocked geometrically and clear at `k = 4/3`. Over 20 km the midpoint height rises from 2.16 m to 4.12 m. A 3 m ridge spanning km 9 to 11 then clears the profile. With a continuous 5 m plateau the first crossing moves from 3,981.81 m to 6,132.42 m along the track.

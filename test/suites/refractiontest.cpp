@@ -81,6 +81,28 @@ namespace
 		EXPECT_TRUE(view.lineOfSightTerrain(east(20_km)));
 	}
 
+	TEST(Refraction, geometricLimbStillBlocksAfterCheckingTerrain)
+	{
+		const auto target = east(24_km);
+		auto options = sampling();
+		for (bool early : {true, false})
+		{
+			options.preferFastEarlyOut = early;
+			// The chord dips below the ellipsoid but stays above the -5 m floor.
+			const LineOfSight view(east(0_m), Terrain{Profile<>{-5_m}}, options);
+			const auto blocked = view.visibility(target);
+			ASSERT_TRUE(blocked);
+			EXPECT_EQ(Visibility::BlockedByEllipsoid, blocked->status);
+			EXPECT_FALSE(view.lineOfSightTerrain(target));
+			EXPECT_TRUE(view.lineOfSightTerrain(east(20_km)));
+
+			const LineOfSight ridge(east(0_m), Terrain{Profile<>{-5_m, 10_m}}, options);
+			const auto result = ridge.visibility(target);
+			ASSERT_TRUE(result);
+			EXPECT_EQ(early ? Visibility::BlockedByEllipsoid : Visibility::BlockedByTerrain, result->status);
+		}
+	}
+
 	TEST(Refraction, unequalHeightsAgainstExactSphericalHorizon)
 	{
 		// Exact tangent arcs on a sphere, independent of the implementation's quadratic profile.
@@ -139,15 +161,82 @@ namespace
 			}
 		};
 		const LineOfSight view(east(0_m), Terrain{Profile<Raised>{}}, sampling());
-		const auto hit = view.visibility(east(20_km), standard);
-		ASSERT_TRUE(hit && hit->obstruction);
-		EXPECT_EQ(Visibility::BlockedByTerrain, hit->status);
-		EXPECT_NEAR(9000, a * hit->obstruction->longitude().to<radians<>>().raw(), 0.001);
+		for (auto factor : {EarthRadiusFactor{1}, standard})
+		{
+			const auto hit = view.visibility(east(20_km), factor);
+			ASSERT_TRUE(hit && hit->obstruction);
+			EXPECT_EQ(Visibility::BlockedByTerrain, hit->status);
+			EXPECT_NEAR(9000, a * hit->obstruction->longitude().to<radians<>>().raw(), 0.001);
+		}
+		EXPECT_FALSE(view.lineOfSightTerrain(east(20_km)));
+		// Aim a geometric ray along the same parabolic profile.
+		const auto rayHit = view.terrainIntersection(90_deg, radians<>(std::atan(-10000 / a)));
+		ASSERT_TRUE(rayHit);
+		EXPECT_NEAR(9000, rayHit->range.raw(), 0.001);
+		EXPECT_NEAR(5, rayHit->hit.altitude().raw() - rayHit->rayHeight.raw(), 1e-6);
+
+		auto flat = sampling();
+		flat.useEarthCurvature = false;
+		const LineOfSight level(east(0_m), Terrain{Profile<Raised>{}}, flat);
+		EXPECT_TRUE(level.lineOfSightTerrain(east(20_km)));
 
 		const LineOfSight missing(east(0_m), Terrain{Profile<>{0_m, 0_m, true}}, sampling());
 		const auto unknown = missing.visibility(east(24_km), standard);
 		ASSERT_FALSE(unknown);
 		EXPECT_EQ(TerrainError::NoData, unknown.error());
+	}
+
+	TEST(LineOfSightTerrain, verticalRaysUseTheSurfaceAtTheObserver)
+	{
+		struct Offset : Level
+		{
+			static meters<> undulation(degrees<>, degrees<>) { return 5_m; }
+		};
+		const Site observer(42_deg, -71_deg, 100_m, 2024.25_yr);
+		for (bool curved : {true, false})
+		{
+			LineOfSightOptions options;
+			options.useEarthCurvature = curved;
+			const LineOfSight view(observer, Terrain{Profile<Offset>{15_m}}, options);
+			const auto hit = view.terrainIntersection(90_deg, -90_deg);
+			ASSERT_TRUE(hit);
+			EXPECT_EQ(0_m, hit->range);
+			EXPECT_EQ(15_m, hit->ground);
+			EXPECT_EQ(hit->ground, hit->rayHeight);
+			EXPECT_EQ(observer.latitude(), hit->hit.latitude());
+			EXPECT_EQ(observer.longitude(), hit->hit.longitude());
+			EXPECT_EQ(observer.date(), hit->hit.date());
+			EXPECT_NEAR(20, hit->hit.altitude().raw(), 1e-8);
+			EXPECT_NEAR(80, observer.slantRangeTo(hit->hit).raw(), 1e-6);
+			EXPECT_FALSE(view.terrainIntersection(0_deg, 90_deg));
+			const LineOfSight below(observer, Terrain{Profile<>{-5_m}}, options);
+			EXPECT_EQ(!curved, below.terrainIntersection(90_deg, -90_deg).has_value());
+
+			const auto beam = view.terrainIntersection(ray(observer, 37_deg, -90_deg));
+			ASSERT_TRUE(beam);
+			EXPECT_EQ(0_m, beam->range);
+			EXPECT_NEAR(20, beam->hit.altitude().raw(), 1e-8);
+
+			const LineOfSight missing(east(10_km), Terrain{Profile<>{0_m, 0_m, true}}, options);
+			const auto unknown = missing.tryTerrainIntersection(90_deg, -90_deg);
+			ASSERT_FALSE(unknown);
+			EXPECT_EQ(TerrainError::NoData, unknown.error());
+		}
+	}
+
+	TEST(LineOfSightTerrain, nearlyVerticalRayStillTravelsAlongTheSurface)
+	{
+		for (bool curved : {true, false})
+		{
+			LineOfSightOptions options;
+			options.useEarthCurvature = curved;
+			const LineOfSight view(east(0_m, 100_m), Terrain{Profile<>{20_m}}, options);
+			const auto hit = view.terrainIntersection(90_deg, -89.999999_deg);
+			ASSERT_TRUE(hit);
+			EXPECT_NEAR(80 * std::tan(radians<>(0.000001_deg).raw()), hit->range.raw(), 1e-11);
+			EXPECT_GT(hit->hit.longitude().raw(), 0);
+			EXPECT_NEAR(20, hit->hit.altitude().raw(), 1e-5);
+		}
 	}
 
 	TEST(Refraction, rejectsInvalidOrContradictoryOptions)
