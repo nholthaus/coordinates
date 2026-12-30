@@ -294,7 +294,9 @@ template<ecef_point EcefPoint>
 constexpr VectorECEF<typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EcefPoint>::reference_frame>::datum_type> operator-(const EcefPoint& lhs, const EcefPoint& rhs)
 {
 	using Datum = typename coordinates::traits::frame_traits<typename coordinates::traits::point_traits<EcefPoint>::reference_frame>::datum_type;
-	return VectorECEF<Datum>(lhs.x() - rhs.x(), lhs.y() - rhs.y(), lhs.z() - rhs.z());
+	VectorECEF<Datum> result(lhs.x() - rhs.x(), lhs.y() - rhs.y(), lhs.z() - rhs.z());
+	result.setFrameData(lhs.frameData());
+	return result;
 }
 
 template<ecef_point EcefPoint, class VecDatum, template<class> class VecUnits, typename T>
