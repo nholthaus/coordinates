@@ -37,6 +37,7 @@
 #include <units.h>
 
 #include "angles.h"
+#include "point.h"
 
 inline namespace coordinates
 {
@@ -69,7 +70,7 @@ inline namespace coordinates
 		 */
 		explicit GeodesicDirectResult()
 		    : m_destination()
-		    , m_finalBearing(0.0_deg)
+		    , m_finalBearing(0.0)
 		{
 		}
 
@@ -79,7 +80,7 @@ inline namespace coordinates
 		 * @param[in]	destination		Destination geodetic point.
 		 * @param[in]	finalBearing	Forward azimuth at destination, normalized to [0, 360).
 		 */
-		explicit GeodesicDirectResult(const GeodeticPointType& destination, const degrees<> finalBearing)
+		explicit GeodesicDirectResult(const GeodeticPointType& destination, const units::angle::degrees<> finalBearing)
 		    : m_destination(destination)
 		    , m_finalBearing(finalBearing)
 		{
@@ -110,7 +111,7 @@ inline namespace coordinates
 
 	private:
 		GeodeticPointType m_destination;
-		degrees<> m_finalBearing;
+		units::angle::degrees<> m_finalBearing;
 	};
 }
 

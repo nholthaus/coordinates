@@ -52,6 +52,8 @@
 inline namespace coordinates
 {
     using namespace units::literals;
+    using units::length::meters;
+    using units::angle::degrees;
 
     //----------------------------------
     //	BASE GEOID
@@ -169,13 +171,13 @@ inline namespace coordinates
             	const double divisor = EGM96LUT_DIVISOR;
 
                 // round to nearest 0.25 towards +90.0 (index 0)
-                auto lat = ceil(latitude * dimensionless{1.0} / precision) / (dimensionless{1.0} / precision);
+                auto lat = ceil(latitude * units::dimensionless{1.0} / precision) / (units::dimensionless{1.0} / precision);
                 int latIndex = static_cast<int>((lat - 90.0_deg) / -precision);
                 // convert to 0 = North, -180 = South. gives values where 0 = North and 720 = South
 
                 // round to nearest 0.25 towards 0.0 (index 0)
                 auto lon = floor(longitude * 1.0 / precision) / (1.0 / precision);
-                // round to the nearest quarter. The LUT has increments of 15 arcsec = 0.25 degrees
+                // round to the nearest quarter. The LUT has increments of 15 arcmin = 0.25 degrees
                 int lonIndex = static_cast<int>(lon / precision); // gives values where 0 = East and 1440 = West
 
                 auto xVal = (lat - latitude) / precision;

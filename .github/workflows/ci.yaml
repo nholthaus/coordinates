@@ -97,6 +97,7 @@ jobs:
             -G "Ninja" \
             -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
             -DCOORDINATES_ENABLE_GEOTIFF="${GEOTIFF:-OFF}" \
+            -DCMAKE_VERIFY_INTERFACE_HEADER_SETS=${{ matrix.name == 'ubuntu-clang-19' && matrix.config == 'Release' && 'ON' || 'OFF' }} \
             -DBUILD_TESTING=ON \
             -DCMAKE_C_COMPILER=${{ matrix.c_compiler }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx_compiler }} \
@@ -106,6 +107,10 @@ jobs:
         shell: bash
         run: |
           cmake --build build --config ${{ matrix.config }} --parallel
+
+      - name: Compile each public header by itself
+        if: matrix.name == 'ubuntu-clang-19' && matrix.config == 'Release'
+        run: cmake --build build --target coordinates_verify_interface_header_sets --parallel
 
       - name: Test
         shell: bash

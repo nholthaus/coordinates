@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <list>
 #include <numeric>
+#include <stdexcept>
 #include <tuple>
 #include <unordered_map>
 #include <utility>

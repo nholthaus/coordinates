@@ -61,9 +61,9 @@ inline namespace coordinates
 		 * @details		Constructs a zero-valued result.
 		 */
 		explicit constexpr GeodesicInverseResult()
-		    : m_distance(0.0_m)
-		    , m_initialBearing(0.0_deg)
-		    , m_finalBearing(0.0_deg)
+		    : m_distance(0.0)
+		    , m_initialBearing(0.0)
+		    , m_finalBearing(0.0)
 		{
 		}
 
@@ -75,7 +75,7 @@ inline namespace coordinates
 		 * @param[in]	finalBearing		Forward azimuth at point 2.
 		 * @param[in]	usedSphericalFallback	True for a spherical approximation after an inverse iteration failed.
 		 */
-		explicit constexpr GeodesicInverseResult(const meters<> distance, const degrees<> initialBearing, const degrees<> finalBearing,
+		explicit constexpr GeodesicInverseResult(const units::length::meters<> distance, const units::angle::degrees<> initialBearing, const units::angle::degrees<> finalBearing,
 		                                         const bool usedSphericalFallback = false)
 		    : m_distance(distance)
 		    , m_initialBearing(initialBearing)
@@ -123,9 +123,9 @@ inline namespace coordinates
 		}
 
 	private:
-		meters<> m_distance;
-		degrees<> m_initialBearing;
-		degrees<> m_finalBearing;
+		units::length::meters<> m_distance;
+		units::angle::degrees<> m_initialBearing;
+		units::angle::degrees<> m_finalBearing;
 		bool m_usedSphericalFallback = false;
 	};
 }
