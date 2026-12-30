@@ -71,6 +71,24 @@ inline namespace coordinates
 	using namespace units;
 	using namespace units::literals;
 
+	/// Cartesian axes of a runtime observer. There is no fixed edge to Earth.
+	/// Resolve the actual pose of an entity before using it as a world position.
+	template<class HorizontalDatum>
+	struct ObserverFrame : frameOfReference<HorizontalDatum, ObserverFrame<HorizontalDatum>, CartesianTuple>
+	{
+		static constexpr CartesianTuple convertToBaseFrame(const CartesianTuple& p, const FrameData&) { return p; }
+		static constexpr CartesianTuple convertFromBaseFrame(const CartesianTuple& p, const FrameData&) { return p; }
+	};
+
+	template<class HorizontalDatum, class Derived, class Tuple>
+	struct traits::AxisAccessors<ObserverFrame<HorizontalDatum>, Derived, Tuple> : traits::AxisAccessorBase<Derived, Tuple>
+	{
+		using base = traits::AxisAccessorBase<Derived, Tuple>;
+		[[nodiscard]] constexpr auto x() const { return base::template slot<0>(); }
+		[[nodiscard]] constexpr auto y() const { return base::template slot<1>(); }
+		[[nodiscard]] constexpr auto z() const { return base::template slot<2>(); }
+	};
+
 	//	----------------------------------------------------------------------------
 	//	STRUCT		QuaternionDerivative
 	//  ----------------------------------------------------------------------------
@@ -138,6 +156,7 @@ inline namespace coordinates
 		using datum_type    = Datum;
 		using position_type = PositionECEF<Datum>;
 		using frame_type    = coordinateFrames::ECEFFrame<typename traits::datum_traits<Datum>::horizontal_datum>;
+		using observer_frame = ObserverFrame<typename frame_type::datum_type>;
 		using velocity_type = VelocityVector<frame_type>;
 		using rate_type     = AngularRateVector<frame_type>;
 		using acceleration_type         = AccelerationVector<frame_type>;
@@ -251,20 +270,15 @@ inline namespace coordinates
 			if (m_parent == nullptr)
 				return m_position;
 			// The whole assembly shares the root's observation epoch.
-			const Entity* root = m_parent;
-			while (root->m_parent)
-				root = root->m_parent;
-			position_type worldPosition = root->m_position;
+			position_type worldPosition = rootPosition();
 			worldPosition.setPoint(m_parent->pose().transformPoint(localPose().translation()));
 			return worldPosition;
 		}
 
 		/// The entity's position expressed relative to another entity's frame.
-		[[nodiscard]] constexpr position_type position(const Entity& relativeTo) const
+		[[nodiscard]] constexpr Coordinate<observer_frame, CartesianTuple> position(const Entity& relativeTo) const
 		{
-			position_type result = position();
-			result.setPoint(relativeTo.pose().inverse().transformPoint(result.point()));
-			return result;
+			return Coordinate<observer_frame, CartesianTuple>(pose(relativeTo).translation(), rootPosition().date());
 		}
 
 		/// The entity's pose in WORLD coordinates: a root's own pose, or a child's local pose composed up the
@@ -277,7 +291,12 @@ inline namespace coordinates
 		}
 
 		/// The entity's pose expressed relative to another entity's frame.
-		[[nodiscard]] constexpr Pose pose(const Entity& relativeTo) const { return relativeTo.pose().inverse() * pose(); }
+		[[nodiscard]] constexpr Pose pose(const Entity& relativeTo) const
+		{
+			if (rootPosition().date() != relativeTo.rootPosition().date())
+				throw std::invalid_argument("Relative poses require the same observation date");
+			return relativeTo.pose().inverse() * pose();
+		}
 
 		[[nodiscard]] constexpr const velocity_type& velocity() const { return m_velocity; }       ///< linear velocity (ECEF frame)
 		[[nodiscard]] constexpr const rate_type&     angularRate() const { return m_angularRate; } ///< body angular rate
@@ -344,12 +363,15 @@ inline namespace coordinates
 
 		/// The boresight ray the entity looks along -- its world pose's forward (+x) axis from its world position.
 		/// Takes nothing: the entity already knows where it is and where it points.
-		[[nodiscard]] Ray<frame_type> ray() const { return Ray<frame_type>::fromPose(pose(), CartesianTuple(1.0_m, 0.0_m, 0.0_m)); }
+		[[nodiscard]] Ray<frame_type> ray() const
+		{
+			return Ray<frame_type>::fromPose(pose(), CartesianTuple(1_m, 0_m, 0_m), rootPosition().date());
+		}
 
 		/// The boresight ray expressed in another entity's frame.
-		[[nodiscard]] Ray<frame_type> ray(const Entity& relativeTo) const
+		[[nodiscard]] Ray<observer_frame> ray(const Entity& relativeTo) const
 		{
-			return Ray<frame_type>::fromPose(pose(relativeTo), CartesianTuple(1.0_m, 0.0_m, 0.0_m));
+			return Ray<observer_frame>::fromPose(pose(relativeTo), CartesianTuple(1_m, 0_m, 0_m), rootPosition().date());
 		}
 
 #if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
@@ -481,6 +503,8 @@ inline namespace coordinates
 		/// update needed. This is pure kinematics; a SIM layer computes the velocity/rate that drive it.
 		void propagate(seconds<> dt)
 		{
+			if (m_parent)
+				throw std::logic_error("Propagate the root of the assembly");
 			const double dts = dt.value();
 
 			const auto v = m_velocity.vector();
@@ -499,6 +523,14 @@ inline namespace coordinates
 		}
 
 	private:
+		[[nodiscard]] constexpr const position_type& rootPosition() const
+		{
+			const Entity* root = this;
+			while (root->m_parent)
+				root = root->m_parent;
+			return root->m_position;
+		}
+
 		//	----------------------------------------------------------------------------
 		//	FUNCTION: localPose [private]
 		//  ----------------------------------------------------------------------------

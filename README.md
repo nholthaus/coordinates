@@ -784,7 +784,23 @@ the components of `change.angularAcceleration` use body axes.
 `rotateDirection` rotates components without adding translation or lever-arm
 motion. Use `tangentialVelocity` for a fixed offset. Differentiate the
 root of a rigid assembly. The existing `propagate(dt)` takes a first-order
-step at the current rates and normalizes the quaternion.
+step at the current rates and normalizes the quaternion. Advance the aircraft
+once and its attached sensors move with it. Calling `propagate` or `derivative`
+on an attachment throws `std::logic_error`.
+
+For a sensor attached to that aircraft, choose the question you want to ask.
+
+```cpp
+const auto world = sensor.ray();           // Where does it point over the Earth?
+const auto onboard = sensor.ray(aircraft); // Where does it point in aircraft axes?
+```
+
+Both rays carry the observation date. Send `world` to terrain intersection
+on the same horizontal datum. The free function defaults to WGS84. For a
+different datum, choose a matching `LineOfSight` and terrain source.
+The compiler rejects `onboard` there. Use `auto` for `sensor.position(aircraft)`
+as well. Its coordinates use the aircraft's axes and origin. Relative positions,
+poses and rays between assemblies with different dates throw `std::invalid_argument`.
 
 See [route geometry](docs/navigation.md) for signed offsets, rhumb lines,
 intercepts and turns. See [gravity and air properties](docs/fields.md)

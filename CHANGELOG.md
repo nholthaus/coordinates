@@ -130,6 +130,14 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Changed
 
+- A mounted sensor's `ray()` keeps the assembly's date. `position(observer)`
+  and `ray(observer)` now return observer-relative types. Use `auto` for
+  these results and the no-argument forms for Earth-fixed geometry.
+  Relative queries require equal dates. Advance the root of each assembly.
+- A new camera looks along +X with +Y to the right and −Z up, matching
+  `lookAt`. Remove any workaround for a mirrored initial view. Wireframes
+  clip segments at the image edges and eye plane.
+
 - Reuse three rows of elevations per block when shading large built-in DTED tiles.
   Custom tiles keep the original sampling order within each row.
 

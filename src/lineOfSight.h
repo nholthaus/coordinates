@@ -41,6 +41,12 @@ inline namespace coordinates
 {
 	namespace terrainDetail
 	{
+		// The marcher consumes ECEF components directly. A local or inertial direction needs
+		// its own transformation first, even when its origin can convert to the target datum.
+		template<class Frame, class Datum>
+		concept WorldRay = std::same_as<Frame, ECEFFrame<typename Frame::datum_type>> &&
+		                   std::same_as<ecef_horizontal_datum_t<typename Frame::datum_type>, ecef_horizontal_datum_t<Datum>>;
+
 		/**
 		 * @brief Resolve an ECEF direction into the observer's local azimuth and elevation.
 		 *
@@ -460,15 +466,15 @@ inline namespace coordinates
 		 * regardless of how this engine was constructed. Build the ray from a sensor `Pose` (`Ray::fromPose`) or
 		 * an az/el look-angle at a site (`Ray::fromAzimuthElevation`).
 		 *
-		 * @tparam RayFrame the ray's frame (an ECEF frame).
+		 * @tparam RayFrame the ECEF frame of this engine's horizontal datum.
 		 * @param[in] ray the geometric ray to march, origin and direction both honored.
 		 * @return Hit record if found; std::nullopt otherwise.
 		 */
-		template<class RayFrame>
+		template<terrainDetail::WorldRay<Datum> RayFrame>
 		[[nodiscard]] std::optional<TerrainHit> terrainIntersection(const Ray<RayFrame>& ray) const
 		{ return terrainDetail::valueOrThrow(tryTerrainIntersection(ray)); }
 
-		template<class RayFrame>
+		template<terrainDetail::WorldRay<Datum> RayFrame>
 		[[nodiscard]] TerrainResult<std::optional<TerrainHit>> tryTerrainIntersection(const Ray<RayFrame>& ray) const
 		{
 			auto atOrigin = *this;
@@ -900,10 +906,10 @@ inline namespace coordinates
 	///				resolved by that model. Prefer this to constructing a `LineOfSight` by hand when all you have
 	///				is a ray -- it minimizes the call to its single essential argument.
 	///	@tparam		Datum	the returned hit datum. Defaults to `datums::WGS84_G1674` (ellipsoidal).
-	///	@param[in]	ray	the geometric ray to march.
+	///	@param[in]	ray	an ECEF ray on the horizontal datum of `Datum`.
 	///	@return		the first terrain hit, or `std::nullopt` if the ray clears the terrain.
 	//  ----------------------------------------------------------------------------
-	template<class Datum = datums::WGS84_G1674, class TopographyModel = topography::DTED, class RayFrame>
+	template<class Datum = datums::WGS84_G1674, class TopographyModel = topography::DTED, terrainDetail::WorldRay<Datum> RayFrame>
 	[[nodiscard]] auto terrainIntersection(const Ray<RayFrame>& ray)
 	{
 		const LineOfSight<Datum, TopographyModel> los{PositionECEF<Datum>(ray.origin())};

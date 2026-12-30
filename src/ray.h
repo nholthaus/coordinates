@@ -126,12 +126,13 @@ inline namespace coordinates
 		/// A ray from a sensor pose along a body-axis direction: the body direction is rotated into the parent
 		/// frame by the pose, and the ray starts at the pose's translation. The parent frame IS `Frame`, so a
 		/// pose whose translation is in `Frame` (e.g. an aircraft-in-ECEF pose) yields a `Ray<Frame>`.
-		[[nodiscard]] static constexpr Ray fromPose(const Pose& pose, const CartesianTuple& bodyDirection)
+		[[nodiscard]] static constexpr Ray fromPose(const Pose& pose, const CartesianTuple& bodyDirection,
+		                                              years<> date = Frame::datum_type::epoch())
 		{
-			origin_type origin;
-			origin.setPoint(pose.translation());
+			const origin_type origin(pose.translation(), date);
 			const CartesianTuple worldDirection = pose.rotateDirection(bodyDirection);
 			direction_type       dir(std::get<0>(worldDirection), std::get<1>(worldDirection), std::get<2>(worldDirection));
+			dir.setFrameData(origin.frameData());
 			return Ray(origin, dir);
 		}
 
@@ -142,21 +143,12 @@ inline namespace coordinates
 		template<class OriginPoint>
 		[[nodiscard]] static Ray fromAzimuthElevation(const OriginPoint& originPoint, degrees<> azimuth, degrees<> elevation)
 		{
-			// The local ENU direction of the look-angle: east = cos(el) sin(az), north = cos(el) cos(az),
-			// up = sin(el). Anchor it to the origin as an ENU vector, then convert to `Frame` by the rotation-
-			// only vector frame change -- the frame graph rotates the local direction into ECEF.
-			const double az = radians<>(azimuth).value();
-			const double el = radians<>(elevation).value();
-			const double ce = std::cos(el);
-			using EnuVector = Vector<coordinateFrames::ENUFrame<typename OriginPoint::reference_frame::datum_type>>;
-			EnuVector localDirection(meters<>(ce * std::sin(az)),    // east
-			                         meters<>(ce * std::cos(az)),    // north
-			                         meters<>(std::sin(el)),         // up
-			                         originPoint);
-			direction_type worldDirection(localDirection);    // rotation-only frame change into Frame
-
-			origin_type origin;
-			origin.setPoint(Coordinate<Frame, CartesianTuple>(originPoint).point());
+			using Source = typename OriginPoint::reference_frame::datum_type;
+			using Local = std::conditional_t<traits::is_datum<Source>, Source, Datum<ecef_horizontal_datum_t<Source>>>;
+			const PositionGeodetic<Local> site(originPoint);
+			const auto local = Vector<ENUFrame<Local>>::fromAER(azimuth, elevation, site);
+			const origin_type origin(originPoint);
+			const direction_type worldDirection(local);
 			return Ray(origin, worldDirection);
 		}
 
@@ -217,7 +209,7 @@ inline namespace coordinates
 	template<class OriginPoint>
 	[[nodiscard]] auto ray(const OriginPoint& site, degrees<> azimuth, degrees<> elevation)
 	{
-		using Frame = coordinateFrames::ECEFFrame<typename OriginPoint::reference_frame::datum_type>;
+		using Frame = coordinateFrames::ECEFFrame<ecef_horizontal_datum_t<typename OriginPoint::reference_frame::datum_type>>;
 		return Ray<Frame>::fromAzimuthElevation(site, azimuth, elevation);
 	}
 

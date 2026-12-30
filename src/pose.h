@@ -185,7 +185,7 @@ inline namespace coordinates
 		    requires(traits::is_cartesian_point<CartesianPoint>)
 		CartesianPoint transformPoint(const CartesianPoint& localOffset) const noexcept
 		{
-			CartesianPoint result;
+			CartesianPoint result = localOffset;
 			result.setPoint(transformPoint(localOffset.point()));
 			return result;
 		}

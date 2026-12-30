@@ -247,6 +247,61 @@ inline namespace coordinates
 		EXPECT_THROW((void)sensor.derivative(), std::logic_error);
 	}
 
+#if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+	template<class View, class Beam>
+	concept Marchable = requires(const View& view, const Beam& beam) {
+		view.tryTerrainIntersection(beam);
+		view.terrainIntersection(beam);
+		terrainIntersection(beam);
+	};
+#endif
+
+	TEST_F(EntityTest, relativeRaysCannotMasqueradeAsEarthFixed)
+	{
+		using Body = Entity<Wgs>;
+		Body vehicle(PositionECEF<Wgs>(6378137_m, 0_m, 0_m, 2024.25_yr));
+		auto& sensor = vehicle.attach(CartesianTuple(5_m, 0_m, 0_m));
+		const auto world = sensor.ray();
+		const auto local = sensor.ray(vehicle);
+		const auto mount = vehicle.pose().transformPoint(PositionECEF<Wgs>(5_m, 0_m, 0_m, 2024.25_yr));
+		EXPECT_EQ(mount.x(), world.origin().x());
+		EXPECT_EQ(mount.date(), world.origin().date());
+		static_assert(!std::same_as<decltype(world), decltype(local)>);
+		static_assert(!traits::is_convertible_point<decltype(sensor.position(vehicle)), PositionECEF<Wgs>>);
+#if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
+		using View = LineOfSight<Wgs>;
+		static_assert(Marchable<View, decltype(world)>);
+		static_assert(!Marchable<View, decltype(local)>);
+		static_assert(!Marchable<View, Ray<ENUFrame<Wgs>>>);
+#endif
+		EXPECT_EQ(world.origin().date(), 2024.25_yr);
+		EXPECT_EQ(world.direction().date(), 2024.25_yr);
+		EXPECT_EQ(world.pointAt(2_m).x(), 6378144_m);
+		EXPECT_EQ(local.origin().date(), 2024.25_yr);
+		EXPECT_EQ(local.direction().date(), 2024.25_yr);
+		EXPECT_EQ(local.pointAt(2_m).x(), 7_m);
+		const Body older(PositionECEF<Wgs>(6378137_m, 0_m, 0_m, 2020_yr));
+		EXPECT_THROW((void)sensor.position(older), std::invalid_argument);
+		EXPECT_THROW((void)sensor.ray(older), std::invalid_argument);
+		EXPECT_THROW(sensor.propagate(1_s), std::logic_error);
+	}
+
+	TEST_F(EntityTest, lookAnglesKeepSiteEpochAndHorizontalFrame)
+	{
+		const PositionGeodetic<Wgs> site(0_deg, 0_deg, 100_m, 2024.25_yr);
+		const auto beam = ray(site, 90_deg, 0_deg);
+		static_assert(std::same_as<decltype(beam), const RayECEF<Wgs>>);
+		EXPECT_EQ(beam.origin().date(), site.date());
+		EXPECT_EQ(beam.direction().date(), site.date());
+		EXPECT_EQ(beam.pointAt(10_m).date(), site.date());
+		EXPECT_NEAR(beam.pointAt(10_m).y().raw(), 10, 1e-9);
+		const PositionECEF<Wgs> ecef = site;
+		const auto other = ray(ecef, 90_deg, 0_deg);
+		EXPECT_EQ(other.origin().date(), site.date());
+		EXPECT_EQ(other.direction().date(), site.date());
+		EXPECT_NEAR(other.pointAt(10_m).y().raw(), 10, 1e-9);
+	}
+
 	// propagate advances position by velocity * dt.
 	TEST_F(EntityTest, propagateAdvancesPositionByVelocity)
 	{
