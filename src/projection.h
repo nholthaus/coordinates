@@ -50,8 +50,7 @@ inline namespace coordinates
 				throw std::domain_error("Outside geodesic disk");
 			if (distance == 0)
 				return {this->origin, 0};
-			const auto  destination = m_center.destination(degrees<>(std::atan2(x, y) / cartography::rad), meters<>(distance));
-			const auto& p           = destination.destination();
+			const PositionGeodetic<Datum> p = m_center.destination(degrees<>(std::atan2(x, y) / cartography::rad), meters<>(distance));
 			return {p.latitude().template to<radians<>>().value(), cartography::wrap(p.longitude().template to<radians<>>().value() - this->meridian)};
 		}
 	};

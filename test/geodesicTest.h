@@ -72,6 +72,26 @@ inline namespace coordinates
 		EXPECT_UNITS_NEAR(177.48588888888887_deg, result.finalBearing(), 1.0e-4_deg);
 	}
 
+	TEST_F(GeodesicTest, destinationTakesTheRequestedPointType)
+	{
+		using G = PositionGeodetic<WGS84_G1674>;
+		const G start(0_deg, 0_deg, 123_m, 2024.5_yr);
+		const auto leg = start.destination(90_deg, 111319.49079327357_m);
+		static_assert(std::is_convertible_v<decltype(leg), G>);
+		static_assert(!std::is_convertible_v<decltype(leg), angles::Azimuth>);
+		static_assert(!std::is_convertible_v<decltype(leg), PositionGeodetic<datums::NAD83>>);
+		const G end = leg;
+		EXPECT_NEAR(end.longitude().raw(), 1.0, 1e-10);
+		EXPECT_NEAR(end.latitude().raw(), 0.0, 1e-10);
+		EXPECT_EQ(end.altitude(), start.altitude());
+		EXPECT_EQ(end.date(), start.date());
+		EXPECT_EQ(end.point(), leg.destination().point());
+		G position = start;
+		position = position.destination(90_deg, 111319.49079327357_m);
+		EXPECT_EQ(position.point(), end.point());
+		EXPECT_EQ(position.date(), end.date());
+	}
+
 	TEST_F(GeodesicTest, direct_JFK_to_Singapore_roundTrip)
 	{
 		using G = PositionGeodetic<WGS84_G1674>;

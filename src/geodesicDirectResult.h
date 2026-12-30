@@ -91,6 +91,9 @@ inline namespace coordinates
 		//		ACCESSORS
 		//////////////////////////////////////////////////////////////////////////
 
+		/// A position takes the endpoint. Keep the full result when the arrival bearing matters.
+		[[nodiscard]] operator GeodeticPointType() const { return m_destination; }
+
 		/**
 		 * @brief		Returns the destination point.
 		 * @return		Destination point on the ellipsoid.
