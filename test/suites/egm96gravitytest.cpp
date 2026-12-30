@@ -104,7 +104,8 @@ gfc 2 2 -2e-6 7e-6 0 0
 			squared *= (2.0 * n - 1) / (2.0 * n);
 
 		const PositionGeodetic<Wgs, radians, feet> site(0_rad, 0_rad, 100_ft, 2024.25_yr);
-		const auto local = gravityVector(site, model);
+		const auto local = site.gravityVector(model);
+		EXPECT_EQ(local.vector(), gravityVector(site, model).vector());
 		static_assert(std::same_as<decltype(local), const AccelerationVector<NEDFrame<Wgs>>>);
 		const auto [north, east, down] = local.vector();
 		const double r = a + 30.48;
@@ -188,7 +189,7 @@ gfc 2 2 -2e-6 7e-6 0 0
 		{
 			SCOPED_TRACE(::testing::Message() << p.lat << ", " << p.lon << ", " << p.height);
 			const Site site(degrees<>(p.lat), degrees<>(p.lon), meters<>(p.height), 2025.5_yr);
-			const auto local = gravityVector(site, model);
+			const auto local = site.gravityVector(model);
 			const auto [n, e, d] = local.vector();
 			EXPECT_NEAR(p.north, n.raw(), 1e-10);
 			EXPECT_NEAR(p.east, e.raw(), 1e-10);

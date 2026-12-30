@@ -14,7 +14,7 @@ const NED northEastDown = offset;
 const auto chord = departure.slantRangeTo(arrival);
 const auto arc = departure.geodesicDistanceTo(arrival);
 const auto route = departure.inverseTo(arrival);
-const auto halfway = fractionAlongTrack(departure, arrival, 0.5);
+const auto halfway = departure.fractionAlongTrack(arrival, 0.5);
 ```
 
 ## Changing how a value is expressed
@@ -27,15 +27,23 @@ const auto halfway = fractionAlongTrack(departure, arrival, 0.5);
 ## Making the usual path short
 
 - Carry the frame through arithmetic. A position plus a displacement reads `start + step`. Ask for `step.east()` when a component is needed.
-- A station supplies its own axes in `propagate(station, drift, epoch)`. The type of `drift` distinguishes east and north rates from an Earth-fixed velocity.
+- A station supplies its own axes in `station.propagate(drift, epoch)`. The type of `drift` distinguishes east and north rates from an Earth-fixed velocity.
 - A typed position takes the endpoint of `departure.destination(bearing, distance)`. Use `auto` when the arrival bearing matters too. Preserve errors and alternative outcomes on operations such as terrain visibility.
 
 ## Measuring a relationship
 
 Use a name that identifies the physical quantity. The straight-line chord and surface arc above are both lengths, with different [quantity kinds](ROADMAP-strong-typed-kinds.md). An AER position's `range()` simply reads its stored value.
 
-Use `departure.inverseTo(arrival)` when several results come from the same solve. Check `route.usedSphericalFallback()` when an ellipsoidal answer is essential. Operations involving a third point or an explicit model read naturally as free functions such as `crossTrackDistance(fix, departure, arrival)` and `gravityVector(departure, model)`.
+Use `departure.inverseTo(arrival)` when several results come from the same solve. Check `route.usedSphericalFallback()` when an ellipsoidal answer is essential. Let the point supply the context even for more than two arguments. Use `fix.crossTrackDistance(departure, arrival)` or `departure.gravityVector(model)`.
+
+## Reusing the frame graph
+
+Before adding a shortcut, trace the two types to their least common ancestor in the [frame graph](../src/frameOfReference.h). For example, `const AER look = offset;` takes an ENU offset through NED to azimuth, elevation and range when the origin is shared. The [axis shortcuts](../src/frameAxes.h) use those same edges. Changing the origin, even by height alone, requires a translation through Earth-fixed axes. A mount inherits the origin of its parent.
+
+[Equality](../src/point.h), [distance and squared distance](../src/algorithm.h) need a Cartesian frame. They use the nearest common Cartesian ancestor for matching frame data. Otherwise each point reaches the root with its own origin and date. [Free vectors](../src/vector.h) use rotations where possible and cancel translation on a general affine path. A change of observer also needs relative motion.
 
 ## Adding an operation
 
-The five [position aliases](ROADMAP-coordinate-collapse.md) share [Coordinate](../src/coordinate.h). Put shared behavior there and frame-specific members in [AxisAccessors](../src/axisAccessors.h). Use the existing [vector](vectors.md), pose, entity or terrain type when it already represents the input. Keep optional readers and large datasets out of ordinary calls. Add a short usage example and test the units, frame and numeric result together.
+The five [position aliases](ROADMAP-coordinate-collapse.md) share [Coordinate](../src/coordinate.h). Put shared behavior there and frame-specific members in [AxisAccessors](../src/axisAccessors.h). When an algorithm already exists, expose it through a constrained member on the type that supplies its physical context. For example, `spin.tangentialVelocity(offset)` uses the same calculation as `tangentialVelocity(spin, offset)`. Keep independent calculations such as `turnRadius(speed, bank)` available without constructing an unrelated object.
+
+Use the existing [vector](vectors.md), pose, entity or terrain type when it already represents the input. Keep optional readers and large datasets out of ordinary calls. Add a short usage example and test the units, frame and numeric result together.

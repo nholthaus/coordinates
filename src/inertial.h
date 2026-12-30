@@ -100,13 +100,8 @@ inline namespace coordinates
 		};
 	}    // namespace coordinateFrames
 
-	/// A velocity measured relative to Observer, with components along Axes.
-	/// The observer adds no storage. A change of axes alone never changes the observer.
 	template<class Observer, class Axes = Observer>
-	struct RelativeVelocity
-	{
-		VelocityVector<Axes> value;
-	};
+	struct RelativeVelocity;
 
 	namespace kinematicsDetail
 	{
@@ -115,13 +110,16 @@ inline namespace coordinates
 		                         std::same_as<To, ECIFrame<typename From::datum_type>>) ||
 		                        (std::same_as<From, ECIFrame<typename From::datum_type>> &&
 		                         std::same_as<To, ECEFFrame<typename From::datum_type>>);
+
+		template<class From, class To, class Axes, class Unit>
+		concept changeOfObserver = earthSpinPair<From, To> &&
+		                           (std::same_as<Axes, From> || std::same_as<Axes, To>) && units::Length<Unit>;
 	}
 
 	/// Change between inertial and Earth-fixed observers, keeping the same axes.
 	/// Supply the displacement from Earth's centre in the axes of the input velocity.
 	template<class To, class From, class Axes, class Unit>
-	    requires(kinematicsDetail::earthSpinPair<From, To> &&
-	             (std::same_as<Axes, From> || std::same_as<Axes, To>) && units::Length<Unit>)
+	    requires kinematicsDetail::changeOfObserver<From, To, Axes, Unit>
 	[[nodiscard]] constexpr RelativeVelocity<To, Axes> relativeTo(const RelativeVelocity<From, Axes>& v, const Vector<Axes, Unit>& radius)
 	{
 		if (v.value.date() != radius.date())
@@ -146,6 +144,32 @@ inline namespace coordinates
 		result.setFrameData(v.value.frameData());
 		return {result};
 	}
+
+	/// A velocity measured relative to Observer, with components along Axes.
+	/// The observer adds no storage. A change of axes alone never changes the observer.
+	template<class Observer, class Axes>
+	struct RelativeVelocity
+	{
+		VelocityVector<Axes> value;
+
+		[[nodiscard]] auto speed() const { return value.magnitude(); }
+
+		/// Change the observer at this geocentric displacement, keeping the current axes.
+		template<class To, class Unit>
+		    requires kinematicsDetail::changeOfObserver<Observer, To, Axes, Unit>
+		[[nodiscard]] constexpr RelativeVelocity<To, Axes> relativeTo(const Vector<Axes, Unit>& radius) const
+		{
+			return coordinates::relativeTo<To>(*this, radius);
+		}
+
+		/// Rotate the components at the supplied UT1 instant, keeping the current observer.
+		template<class To>
+		    requires kinematicsDetail::earthSpinPair<Axes, To>
+		[[nodiscard]] constexpr RelativeVelocity<Observer, To> expressedIn(const EarthRotation& at) const
+		{
+			return coordinates::expressedIn<To>(*this, at);
+		}
+	};
 }    // namespace coordinates
 
 #endif    // coordinates_inertial_h

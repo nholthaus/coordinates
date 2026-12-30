@@ -36,6 +36,7 @@
 
 #include "coordinates.h"
 
+#include <cmath>
 #include <stdexcept>
 #include <type_traits>
 
@@ -271,6 +272,57 @@ namespace
 
 		ENU enu5(enu1);
 		EXPECT_FALSE(enu1 != enu5);
+	}
+
+	TEST_F(PointTest, commonOriginKeepsLocalAxesAndRequestedDistanceUnit)
+	{
+		using East = PositionENU<datums::ITRS2008, feet>;
+		using North = PositionNED<datums::ITRS2008>;
+		const PositionGeodetic<datums::ITRS2008> origin(42_deg, -71_deg, 150_m);
+		const East  a(1_ft, 2_ft, 3_ft, origin);
+		const North same(2_ft, 1_ft, -3_ft, origin);
+		EXPECT_TRUE(a == same);
+		EXPECT_FALSE(a != same);
+		EXPECT_EQ(coordinates::distanceSquared(a, same), 0_m2);
+
+		// Three feet east and four feet north. The output scale is independent of storage.
+		const North b(6_ft, 4_ft, -3_ft, origin);
+		const auto length = coordinates::distance<East, North, feet<>>(a, b);
+		const auto area = coordinates::distanceSquared<East, North, feet<>>(a, b);
+		static_assert(std::same_as<decltype(length), const feet<>>);
+		static_assert(std::same_as<decltype(area), const decltype(pow<2>(1_ft))>);
+		EXPECT_NEAR(length.raw(), 5.0, 1e-12);
+		EXPECT_NEAR(area.raw(), 25.0, 1e-12);
+		EXPECT_UNITS_NEAR(1.524_m, coordinates::distance(b, a), 1e-12_m);
+	}
+
+	TEST_F(PointTest, equalOffsetsAtDifferentOriginsAreDifferentPoints)
+	{
+		using Local = PositionENU<datums::ITRS2008>;
+		const Local low(0_m, 0_m, 0_m, 0_deg, 0_deg, 0_m);
+		const Local high(0_m, 0_m, 0_m, 0_deg, 0_deg, 5_m);
+		const Local lifted(0_m, 0_m, 5_m, 0_deg, 0_deg, 0_m);
+		EXPECT_FALSE(low == high);
+		EXPECT_TRUE(low != high);
+		EXPECT_EQ(coordinates::distance(low, high), 5_m);
+		EXPECT_EQ(high.distanceSquared(low), 25_m2);
+		EXPECT_EQ(high.distanceSquared(low), coordinates::distanceSquared(high, low));
+		EXPECT_TRUE(lifted == high);
+		EXPECT_FALSE(lifted != high);
+		EXPECT_EQ(coordinates::distance(lifted, high), 0_m);
+	}
+
+	TEST_F(PointTest, distinctEpochsUseEachPointsOwnFrameTie)
+	{
+		using Station = PositionECEF<datums::ITRS2014>;
+		const Station first(6378137_m, 0_m, 0_m, 2010_yr);
+		const Station last(6378137_m, 0_m, 0_m, 2020_yr);
+		// Over ten years the ITRF2014 tie to ITRF2008 changes by 0.30 ppb and 1 mm in Z.
+		const double expected = std::hypot(6378137.0 * 3e-10, 0.001);
+		EXPECT_FALSE(first == last);
+		EXPECT_TRUE(first != last);
+		EXPECT_NEAR(coordinates::distance(first, last).raw(), expected, 3e-9);
+		EXPECT_NEAR(coordinates::distanceSquared(last, first).raw(), expected * expected, 2e-11);
 	}
 
 	TEST_F(PointTest, plus)

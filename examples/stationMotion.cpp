@@ -75,7 +75,7 @@ int main()
 		return 1;
 	}
 
-	const auto predicted = propagate(query, estimate->velocity, 2025_yr);
+	const auto predicted = query.propagate(estimate->velocity, 2025_yr);
 	// At the query, +Y points east and +Z points north.
 	const Millimeters eastShift(predicted.y() - query.y());
 	const Millimeters northShift(predicted.z() - query.z());

@@ -20,6 +20,33 @@ namespace
 	concept Course = requires(const Point& p, T bearing) { intersection(p, bearing, p, bearing); };
 	static_assert(Course<angles::Azimuth> && Course<degrees<>> && !Course<angles::Turn> && !Course<double>);
 
+	template<class T>
+	concept MemberAlong = requires(const Point& p, T length) { p.pointAlongTrack(p, length); };
+	template<class T>
+	concept MemberRoute = requires(const Point& p, const T& end) { p.rhumbDistanceTo(end); };
+	static_assert(MemberAlong<ranges::Geodesic> && !MemberAlong<ranges::Euclidean>);
+	static_assert(MemberRoute<Point> && !MemberRoute<PositionGeodetic<datums::NAD83>>);
+
+	TEST(Navigation, pointMembersKeepTheFreeFunctionContracts)
+	{
+		const Point start(42_deg, -71_deg, 0_m), end(42_deg, -70_deg, 0_m), fix(41.9_deg, -70.5_deg, 0_m);
+		const auto course = start.rhumbBearingTo(end);
+		EXPECT_EQ(course, rhumbBearing(start, end));
+		EXPECT_EQ(start.rhumbDistanceTo(end), rhumbDistance(start, end));
+		EXPECT_EQ(start.rhumbDestination(course, 12_nmi), rhumbDestination(start, course, 12_nmi));
+		const auto station = fix.alongTrackDistance(start, end);
+		EXPECT_EQ(station, alongTrackDistance(fix, start, end));
+		EXPECT_EQ(fix.crossTrackDistance(start, end), crossTrackDistance(fix, start, end));
+		EXPECT_EQ(start.pointAlongTrack(end, station), pointAlongTrack(start, end, station));
+		EXPECT_EQ(start.fractionAlongTrack(end, 0.5), fractionAlongTrack(start, end, 0.5));
+		EXPECT_THROW((void)start.fractionAlongTrack(end, 2.0), std::domain_error);
+		EXPECT_EQ(start.intersection(62_deg, end, 310_deg), intersection(start, 62_deg, end, 310_deg));
+		EXPECT_EQ(fix.radialIntercept(0_deg, start, end), radialIntercept(fix, 0_deg, start, end));
+		const auto arc = start.turnArc(fix, end, 1_km);
+		ASSERT_TRUE(arc);
+		EXPECT_EQ(arc->entry, turnArc(start, fix, end, 1_km)->entry);
+	}
+
 	// GeographicLib 2.5, RhumbSolve and GeodSolve -p 10, WGS84.
 	const Point jfk(40.63972222222222_deg, -73.77888888888889_deg, 300.0_m, 2020.0_yr);
 	const Point changi(1.3591666666666669_deg, 103.98944444444444_deg, 0.0_m);

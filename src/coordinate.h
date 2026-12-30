@@ -322,18 +322,15 @@ inline namespace coordinates
 		template<traits::is_point P>
 		void project(const P& point)
 		{
-			if constexpr (traits::is_local_frame<Frame>)
+			using SourceFrame = typename traits::point_traits<P>::reference_frame;
+			using FastPath    = traits::convert_fast_path<SourceFrame, Frame>;
+			if constexpr (traits::is_local_frame<Frame> && FastPath::has_shortcut)
 			{
-				using SourceFrame = typename traits::point_traits<P>::reference_frame;
-				using FastPath    = traits::convert_fast_path<SourceFrame, Frame>;
-				if constexpr (FastPath::has_shortcut)
+				if (point.frameData().origin == m_frameData.origin)
 				{
-					if (point.frameData().origin == m_frameData.origin)
-					{
-						const auto [x, y, z] = FastPath::apply(point.point());
-						setPoint(x, y, z);
-						return;
-					}
+					const auto [x, y, z] = FastPath::apply(point.point());
+					setPoint(x, y, z);
+					return;
 				}
 			}
 			convert(point, *this);
@@ -448,6 +445,11 @@ inline namespace coordinates
 		template<traits::is_point P>
 		[[nodiscard]] ranges::Euclidean distance(const P& p) const
 		{ return ranges::Euclidean(coordinates::distance(*this, p)); }
+
+		/// Squared straight-line separation, for comparisons without a square root.
+		template<traits::is_point P>
+		[[nodiscard]] auto distanceSquared(const P& p) const
+		{ return coordinates::distanceSquared(*this, p); }
 
 		/// Magnitude of this point as a vector from its origin.
 		[[nodiscard]] ranges::Euclidean magnitude() const

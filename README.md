@@ -601,7 +601,7 @@ All three local positions describe the same target from the same observer.
 const LLA a(42_deg, -71_deg, 23_m);
 const ECEF b(6378137_m, 0_m, 0_m);
 
-auto d = distance(a, b);
+const auto d = a.distance(b);
 ```
 
 The algorithm internally performs the necessary conversions to operate on a common representation.
@@ -745,9 +745,9 @@ nutation, frame bias and polar motion. The caller handles UTC, leap seconds and 
 The nominal WGS84 rate is 7.292115 x 10^-5 rad/s along +Z.
 
 A position rotation alone cannot convert a velocity between moving frames.
-Use `tangentialVelocity(omega, offset)` for the velocity due to rotation.
-`coriolisAcceleration(omega, velocity)` gives the positive transport term 2 omega x v.
-`centrifugalAcceleration(omega, offset)` gives the outward apparent acceleration.
+Use `omega.tangentialVelocity(offset)` for the velocity due to rotation.
+`omega.coriolisAcceleration(velocity)` gives the positive transport term 2 omega x v.
+`omega.centrifugalAcceleration(offset)` gives the outward apparent acceleration.
 Use the same axes, local origin and observation date for both inputs.
 
 ## Motion and routes
@@ -759,9 +759,9 @@ separate when both matter. Using the frames and instant above,
 ```cpp
 const Vector<Fixed> radius(6378137_m, 0_m, 0_m);
 const RelativeVelocity<Fixed> parked{};
-const auto moving = relativeTo<Inertial>(parked, radius); // still in Earth-fixed axes
-const auto orbit = expressedIn<Inertial>(moving, at);     // same motion in inertial axes
-const auto speed = orbit.value.magnitude();
+const auto moving = parked.relativeTo<Inertial>(radius); // still in Earth-fixed axes
+const auto orbit = moving.expressedIn<Inertial>(at);     // same motion in inertial axes
+const auto speed = orbit.speed();
 ```
 
 `RelativeVelocity<Observer, Axes>` stores one velocity vector. The axes
@@ -771,8 +771,8 @@ observation dates together, e.g. `parked.value.setFrameData(radius.frameData())`
 on a mutable `parked`. Different dates raise `std::invalid_argument`.
 The two operations above
 support the spin-only Earth model. For ordinary changes between Earth-fixed
-and tangent axes, use the existing `VelocityVector` conversions. Supply
-`transportRate` with a geodetic position and velocity in its local NED
+and tangent axes, use the existing `VelocityVector` conversions. Use
+`site.transportRate(velocity)` with a geodetic position and velocity in its local NED
 axes. Eastward transport is undefined at either exact pole.
 
 A moving `Entity` already holds position, attitude, ECEF velocity and body
@@ -822,7 +822,7 @@ for local acceleration and the standard atmosphere.
 ## Station Motion
 
 A datum conversion expresses a position in another frame at the observation date.
-`propagate` predicts a position at another date using a constant velocity in the same
+`station.propagate(drift, epoch)` predicts a position at another date using a constant velocity in the same
 Earth-fixed frame. For example, at the equator on the prime meridian, east is +Y and north is +Z.
 
 ```cpp
@@ -834,7 +834,7 @@ using namespace units::literals;
 const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
 const auto year = units::time::julian_years<>(1.0);
 const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
-const auto predicted = propagate(station, drift, 2022.0_yr);
+const auto predicted = station.propagate(drift, 2022.0_yr);
 // predicted.y() is 0.040 m and predicted.z() is -0.020 m.
 ```
 
@@ -857,7 +857,7 @@ Both estimators return `std::nullopt` for invalid inputs or insufficient data.
 
 ### Prediction from a velocity model
 
-`predictMotion(position, from, to, model)` accepts a geodetic or ECEF point and two
+`position.predictMotion(from, to, model)` works on a geodetic or ECEF point with two
 dates. The explicit start date labels the supplied components, even when the point
 has a default epoch. The result contains the new `position` in the original frame
 and units, total `east`, `north` and `up` displacements in metres along the starting
@@ -886,7 +886,7 @@ struct UniformDrift
 const PositionGeodetic<datums::ITRS2014> site(42.36_deg, -71.06_deg, 10_m);
 const auto from = std::chrono::year{2020} / 1 / 1;
 const auto to = std::chrono::year{2025} / 1 / 1;
-const auto prediction = predictMotion(site, from, to, UniformDrift{});
+const auto prediction = site.predictMotion(from, to, UniformDrift{});
 ```
 
 This example uses a synthetic rate. The core library ships without a regional velocity
@@ -1235,7 +1235,7 @@ Many helper functions accept points in different frames and representations.
 const LLA a(42_deg, -71_deg, 23_m);
 const ECEF b(6378137_m, 0_m, 0_m);
 
-auto d = distance(a, b);
+const auto d = a.distance(b);
 ```
 
 The algorithm performs internal conversions as required. The user does not need to manually align

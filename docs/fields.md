@@ -8,8 +8,8 @@ using namespace units::literals;
 
 using Wgs = datums::WGS84_G1674;
 constexpr PositionGeodetic<Wgs> site(50_deg, 4_deg, 1_km, 2024_yr);
-constexpr auto gravity = normalGravity(site);  // 9.80762 m/s²
-constexpr auto down    = gravityVector(site);  // local NED, positive down
+constexpr auto gravity = site.normalGravity();  // 9.80762 m/s²
+constexpr auto down    = site.gravityVector();  // local NED, positive down
 const AccelerationVector<ECEFFrame<Wgs::horizontal_datum>> ecef = down;
 
 constexpr auto air = standardAtmosphere(heights::Geometric{11_km});
@@ -51,7 +51,7 @@ using namespace units::literals;
 
 const EGM96Gravity model{"EGM96.gfc"};
 const PositionGeodetic<datums::WGS84_G1674> site(45_deg, 45_deg, 1_km);
-const auto local = gravityVector(site, model);
+const auto local = site.gravityVector(model);
 const auto [north, east, down] = local.vector();
 ```
 

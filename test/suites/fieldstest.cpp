@@ -26,6 +26,11 @@ namespace
 	static_assert(HasAtmosphere<Geometric> && HasAtmosphere<Geopotential>);
 	static_assert(!HasAtmosphere<double> && !HasAtmosphere<meters<>>);
 	static_assert(!HasAtmosphere<heights::Ellipsoidal> && !HasAtmosphere<heights::Orthometric>);
+	template<class P>
+	concept MemberGravity = requires(const P& p) { p.normalGravity(); p.gravityVector(); };
+	static_assert(MemberGravity<Site> && !MemberGravity<PositionECEF<Wgs>>);
+	static_assert(Site{}.normalGravity() == normalGravity(Site{}));
+	static_assert(Site{}.gravityVector().down() == normalGravity(Site{}));
 	static_assert(std::same_as<decltype(normalGravity(Site{})), units::acceleration::meters_per_second_squared<>>);
 	static_assert(std::same_as<decltype(gravityVector(Site{})), AccelerationVector<NEDFrame<Wgs>>>);
 

@@ -134,23 +134,9 @@ inline namespace coordinates
 			}
 			else
 			{
-				// The graph owns inter-datum transformations, epochs and custom frame policies.
-				const auto transform = [&](const CartesianTuple& point)
-				{
-					if constexpr (traits::is_local_frame<From> && traits::is_local_frame<To>)
-					{
-						// A shared local ancestor is only common at the same anchor.
-						if (from.origin != to.origin)
-						{
-							using Earth = ECEFFrame<traits::detail::axes_datum_t<To>>;
-							const FrameData earth(to.date);
-							const auto      ecef = convert<From, Earth>(point, from, earth);
-							return convert<Earth, To>(ecef, earth, to);
-						}
-					}
-					return convert<From, To>(point, from, to);
-				};
-				return transform(v) - transform(CartesianTuple{});
+				// The graph resolves differing local origins, including those inherited by a mount.
+				// Subtract the transformed zero to remove the translation on a generic affine path.
+				return convert<From, To>(v, from, to) - convert<From, To>(CartesianTuple{}, from, to);
 			}
 		}
 	}    // namespace dispatchers
@@ -241,7 +227,7 @@ inline namespace coordinates
 		{
 			using SourceFrame = typename traits::vector_traits<V>::reference_frame;
 			if constexpr (std::same_as<SourceFrame, Frame> || traits::detail::common_earth_axes<SourceFrame, Frame> ||
-			              (traits::is_local_frame<SourceFrame> && traits::is_local_frame<Frame> &&
+			              (traits::detail::usesLocalOrigin<SourceFrame>() && traits::detail::usesLocalOrigin<Frame>() &&
 			               std::same_as<traits::detail::axes_datum_t<SourceFrame>, datum_type>))
 				m_frameData = other.frameData();
 			*this = other;
@@ -343,6 +329,18 @@ inline namespace coordinates
 			return *this;
 		}
 
+		[[nodiscard]] constexpr auto tangentialVelocity(const auto& offset) const
+		    requires requires { traits::detail::call_tangentialVelocity(*this, offset); }
+		{ return traits::detail::call_tangentialVelocity(*this, offset); }
+
+		[[nodiscard]] constexpr auto coriolisAcceleration(const auto& velocity) const
+		    requires requires { traits::detail::call_coriolisAcceleration(*this, velocity); }
+		{ return traits::detail::call_coriolisAcceleration(*this, velocity); }
+
+		[[nodiscard]] constexpr auto centrifugalAcceleration(const auto& offset) const
+		    requires requires { traits::detail::call_centrifugalAcceleration(*this, offset); }
+		{ return traits::detail::call_centrifugalAcceleration(*this, offset); }
+
 		/// Axis names come from the frame. Keep the component's unit and representation.
 		[[nodiscard]] constexpr Unit x() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.x(); }
 		[[nodiscard]] constexpr Unit y() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.y(); }
@@ -365,7 +363,7 @@ inline namespace coordinates
 	private:
 		[[nodiscard]] constexpr bool sameBasis(const FrameData& other) const
 		{
-			if constexpr (!traits::is_local_frame<Frame>)
+			if constexpr (!traits::detail::usesLocalOrigin<Frame>())
 				return true;
 			else if constexpr (traits::detail::earth_axes<Frame>)
 				return traits::detail::sameAxes(other, m_frameData);
@@ -376,7 +374,7 @@ inline namespace coordinates
 		template<class V>
 		constexpr void requireCompatibleFrame(const V& other) const
 		{
-			if constexpr (traits::is_local_frame<Frame>)
+			if constexpr (traits::detail::usesLocalOrigin<Frame>())
 				requireSameFrameData(m_frameData, other.frameData(), "Vector frame mismatch");
 		}
 

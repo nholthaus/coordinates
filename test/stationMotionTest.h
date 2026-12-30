@@ -107,7 +107,7 @@ inline namespace coordinates
 		// At 90 degrees east on the equator, east is -X and north is +Z.
 		const Position           start(0_m, 6378137_m, 0_m, 2020.5_yr);
 		const HorizontalVelocity drift{20_mm / Span(1), -10_mm / Span(1)};
-		const auto               later = propagate(start, drift, 2022_yr);
+		const auto               later = start.propagate(drift, 2022_yr);
 		EXPECT_UNITS_NEAR(-30_mm, later.x(), 1.0e-12_m);
 		EXPECT_UNITS_EQ(start.y(), later.y());
 		EXPECT_UNITS_NEAR(-15_mm, later.z(), 1.0e-12_m);
@@ -166,6 +166,26 @@ inline namespace coordinates
 		EXPECT_NEAR(2.0 - std::sqrt(8.0), y.raw(), 1e-11);
 		EXPECT_NEAR(2.0 + std::sqrt(8.0), z.raw(), 1e-11);
 		EXPECT_NEAR(4.0, (y + z).raw(), 1e-11);
+	}
+
+	TEST_F(StationMotionTest, localAxesUseTheLastStationsDatumHeightAndDate)
+	{
+		using FeetPosition = PositionECEF<datums::ITRS2014, units::length::feet>;
+		const PositionGeodetic<datums::ITRS2014> origin(45_deg, 90_deg, 123.5_m, 2024.25_yr);
+		const FeetPosition anchor(origin);
+		const auto axes = motion_detail::localAxes(anchor);
+		const auto [latitude, longitude, height] = axes.origin;
+		EXPECT_UNITS_NEAR(45_deg, latitude, 1e-10_deg);
+		EXPECT_UNITS_NEAR(90_deg, longitude, 1e-10_deg);
+		EXPECT_UNITS_NEAR(123.5_m, height, 1e-7_m);
+		EXPECT_EQ(axes.date, origin.date());
+
+		// At 90 degrees east, decreasing ECEF X by a foot is a foot east.
+		const FeetPosition first(anchor.x() + 1_ft, anchor.y(), anchor.z(), 2022.25_yr);
+		const auto fit = fitHorizontalVelocity(std::array{first, anchor}, Span(2));
+		ASSERT_TRUE(fit);
+		EXPECT_UNITS_NEAR(0.3048_m, fit->velocity.east * Span(2), 1e-12_m);
+		EXPECT_UNITS_NEAR(0_m, fit->velocity.north * Span(2), 1e-12_m);
 	}
 
 	TEST_F(StationMotionTest, fitsLongPairsAndMeasuresHorizontalScatter)

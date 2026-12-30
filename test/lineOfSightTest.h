@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -197,6 +198,45 @@ inline namespace coordinates
 			return 100_m;
 		}
 	};
+
+	TEST(LineOfSightTerrain, lookAnglesKeepSignedWestAndNearVerticalElevation)
+	{
+		using Point = PositionGeodetic<datums::WGS84_G1674>;
+		// Here ECEF (1, -sqrt(2), 0) has local east, north and up components (-1, 1, -1).
+		const Point site(45_deg, 90_deg, 200_m, 2024.25_yr);
+		const auto [az, el] = terrainDetail::lookAngles<double>(site, {1_m, meters<>(-std::sqrt(2.0)), 0_m});
+		EXPECT_NEAR(az.raw(), -45.0, 1e-10);
+		EXPECT_NEAR(el.raw(), -35.264389682754654, 1e-10);
+
+		// At the equator and prime meridian, +X is up and +Y is east.
+		const Point origin(0_deg, 0_deg, 200_m);
+		const auto [east, high] = terrainDetail::lookAngles<double>(origin, {1_m, 1e-10_m, 0_m});
+		EXPECT_NEAR(east.raw(), 90.0, 1e-10);
+		EXPECT_NEAR(high.raw(), 89.99999999427042, 1e-10);
+	}
+
+	TEST(LineOfSightTerrain, shallowWestwardRayStopsAtTheEquatorialEllipsoid)
+	{
+		using Datum = datums::WGS84_G1674;
+		const PositionGeodetic<Datum> site(0_deg, 0_deg, 200_m, 2024.25_yr);
+		// Make the first sample land on the cap, with no refinement toward the 100 m plane.
+		LineOfSightOptions options;
+		options.initialBracketStep = 50000_m;
+		options.maxRange = 50000_m;
+		options.refineIterations = 0;
+		const LineOfSight<Datum, LevelTerrain> los(site, options);
+		const auto beam = ray(site, -90_deg, -0.5_deg);
+		const auto hit = los.terrainIntersection(beam);
+		ASSERT_TRUE(hit);
+
+		// In the equatorial circle the near intersection subtends beta - acos((a + h) cos(beta) / a).
+		constexpr double a = 6378137.0;
+		const double beta = radians<>(0.5_deg).raw();
+		const double expected = a * (beta - std::acos((a + 200.0) * std::cos(beta) / a));
+		EXPECT_NEAR(hit->range.raw(), expected, 1e-4);
+		EXPECT_LT(hit->hit.longitude().raw(), 0.0);
+		EXPECT_EQ(hit->hit.date(), site.date());
+	}
 
 	TEST(LineOfSightTerrain, searchesTheLastIntervalEvenBeforeTheFirstStep)
 	{

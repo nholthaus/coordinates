@@ -66,6 +66,33 @@ inline namespace coordinates
 
 	inline namespace traits
 	{
+		namespace detail
+		{
+			// Optional algorithms are defined after the point and vector types. Resolve each call
+			// by argument-dependent lookup at use, with the same constraints as the free function.
+#define COORDINATES_BIND_ALGORITHM(name) \
+	inline constexpr auto call_##name = [](const auto&... args) -> decltype(name(args...)) { return name(args...); }
+
+			COORDINATES_BIND_ALGORITHM(normalGravity);
+			COORDINATES_BIND_ALGORITHM(gravityVector);
+			COORDINATES_BIND_ALGORITHM(transportRate);
+			COORDINATES_BIND_ALGORITHM(propagate);
+			COORDINATES_BIND_ALGORITHM(predictMotion);
+			COORDINATES_BIND_ALGORITHM(ray);
+			COORDINATES_BIND_ALGORITHM(rhumbDestination);
+			COORDINATES_BIND_ALGORITHM(pointAlongTrack);
+			COORDINATES_BIND_ALGORITHM(fractionAlongTrack);
+			COORDINATES_BIND_ALGORITHM(crossTrackDistance);
+			COORDINATES_BIND_ALGORITHM(alongTrackDistance);
+			COORDINATES_BIND_ALGORITHM(intersection);
+			COORDINATES_BIND_ALGORITHM(radialIntercept);
+			COORDINATES_BIND_ALGORITHM(turnArc);
+			COORDINATES_BIND_ALGORITHM(tangentialVelocity);
+			COORDINATES_BIND_ALGORITHM(coriolisAcceleration);
+			COORDINATES_BIND_ALGORITHM(centrifugalAcceleration);
+#undef COORDINATES_BIND_ALGORITHM
+		}    // namespace detail
+
 		//	----------------------------------------------------------------------------
 		//	AxisAccessors<Frame, Derived>
 		//  ----------------------------------------------------------------------------
@@ -112,10 +139,25 @@ inline namespace coordinates
 		};
 
 		//------------------------------------------------------------------------------------------------------
+		/// Earth-fixed and geodetic positions can supply a site for these calculations.
+		template<class Derived, class Tuple>
+		struct SiteAccessors : AxisAccessorBase<Derived, Tuple>
+		{
+			using base = AxisAccessorBase<Derived, Tuple>;
+
+			[[nodiscard]] constexpr auto ray(degrees<> azimuth, degrees<> elevation) const
+			    requires requires(const Derived& site) { detail::call_ray(site, azimuth, elevation); }
+			{ return detail::call_ray(base::self(), azimuth, elevation); }
+
+			[[nodiscard]] constexpr auto predictMotion(const auto& from, const auto& to, const auto& model) const
+			    requires requires(const Derived& site) { detail::call_predictMotion(site, from, to, model); }
+			{ return detail::call_predictMotion(base::self(), from, to, model); }
+		};
+
 		//	ECEF: x / y / z (raw lengths).
 		//------------------------------------------------------------------------------------------------------
 		template<class HorizontalDatum, class Derived, class Tuple>
-		struct AxisAccessors<coordinateFrames::ECEFFrame<HorizontalDatum>, Derived, Tuple> : AxisAccessorBase<Derived, Tuple>
+		struct AxisAccessors<coordinateFrames::ECEFFrame<HorizontalDatum>, Derived, Tuple> : SiteAccessors<Derived, Tuple>
 		{
 			using base = AxisAccessorBase<Derived, Tuple>;
 			[[nodiscard]] constexpr auto x() const { return base::template slot<0>(); }
@@ -124,6 +166,10 @@ inline namespace coordinates
 			constexpr void               setX(typename base::template slot_type<0> v) { base::template setSlot<0>(v); }
 			constexpr void               setY(typename base::template slot_type<1> v) { base::template setSlot<1>(v); }
 			constexpr void               setZ(typename base::template slot_type<2> v) { base::template setSlot<2>(v); }
+
+			[[nodiscard]] constexpr auto propagate(const auto& velocity, const auto& epoch) const
+			    requires requires(const Derived& site) { detail::call_propagate(site, velocity, epoch); }
+			{ return detail::call_propagate(base::self(), velocity, epoch); }
 
 			/// Intersect a ray from this point (direction in ECEF, need not be normalized) with the datum's
 			/// reference ellipsoid.
@@ -139,7 +185,7 @@ inline namespace coordinates
 		//	Geodetic: latitude / longitude / altitude (tagged), plus the geocentric + ortho/ellipsoidal verbs.
 		//------------------------------------------------------------------------------------------------------
 		template<class Datum, class Derived, class Tuple>
-		struct AxisAccessors<coordinateFrames::Geodetic3DFrame<Datum>, Derived, Tuple> : AxisAccessorBase<Derived, Tuple>
+		struct AxisAccessors<coordinateFrames::Geodetic3DFrame<Datum>, Derived, Tuple> : SiteAccessors<Derived, Tuple>
 		{
 			using base = AxisAccessorBase<Derived, Tuple>;
 
@@ -203,6 +249,59 @@ inline namespace coordinates
 			/// Destination point reached from this point along an initial bearing over a surface distance.
 			[[nodiscard]] GeodesicDirectResult<Derived> destination(degrees<> azimuth, meters<> distance) const
 			{ return geodesicDirect(base::self(), azimuth, distance); }
+
+			/// Constant-course and geodesic routes. Navigation owns the solvers.
+			[[nodiscard]] auto rhumbDistanceTo(const auto& end) const
+			    requires requires(const Derived& site) { rhumbDistance(site, end); }
+			{ return rhumbDistance(base::self(), end); }
+
+			[[nodiscard]] auto rhumbBearingTo(const auto& end) const
+			    requires requires(const Derived& site) { rhumbBearing(site, end); }
+			{ return rhumbBearing(base::self(), end); }
+
+			[[nodiscard]] constexpr auto rhumbDestination(const auto& bearing, const auto& length) const
+			    requires requires(const Derived& site) { detail::call_rhumbDestination(site, bearing, length); }
+			{ return detail::call_rhumbDestination(base::self(), bearing, length); }
+
+			[[nodiscard]] constexpr auto pointAlongTrack(const auto& end, const auto& length) const
+			    requires requires(const Derived& site) { detail::call_pointAlongTrack(site, end, length); }
+			{ return detail::call_pointAlongTrack(base::self(), end, length); }
+
+			[[nodiscard]] constexpr auto fractionAlongTrack(const auto& end, units::dimensionless<> fraction) const
+			    requires requires(const Derived& site) { detail::call_fractionAlongTrack(site, end, fraction); }
+			{ return detail::call_fractionAlongTrack(base::self(), end, fraction); }
+
+			[[nodiscard]] constexpr auto crossTrackDistance(const auto& start, const auto& end) const
+			    requires requires(const Derived& site) { detail::call_crossTrackDistance(site, start, end); }
+			{ return detail::call_crossTrackDistance(base::self(), start, end); }
+
+			[[nodiscard]] constexpr auto alongTrackDistance(const auto& start, const auto& end) const
+			    requires requires(const Derived& site) { detail::call_alongTrackDistance(site, start, end); }
+			{ return detail::call_alongTrackDistance(base::self(), start, end); }
+
+			[[nodiscard]] constexpr auto intersection(const auto& course, const auto& other, const auto& otherCourse) const
+			    requires requires(const Derived& site) { detail::call_intersection(site, course, other, otherCourse); }
+			{ return detail::call_intersection(base::self(), course, other, otherCourse); }
+
+			[[nodiscard]] constexpr auto radialIntercept(const auto& bearing, const auto& start, const auto& end) const
+			    requires requires(const Derived& site) { detail::call_radialIntercept(site, bearing, start, end); }
+			{ return detail::call_radialIntercept(base::self(), bearing, start, end); }
+
+			[[nodiscard]] constexpr auto turnArc(const auto& fix, const auto& end, const auto& radius) const
+			    requires requires(const Derived& site) { detail::call_turnArc(site, fix, end, radius); }
+			{ return detail::call_turnArc(base::self(), fix, end, radius); }
+
+			[[nodiscard]] constexpr auto transportRate(const auto& velocity) const
+			    requires requires(const Derived& site) { detail::call_transportRate(site, velocity); }
+			{ return detail::call_transportRate(base::self(), velocity); }
+
+			[[nodiscard]] constexpr auto normalGravity() const
+			    requires requires(const Derived& site) { detail::call_normalGravity(site); }
+			{ return detail::call_normalGravity(base::self()); }
+
+			[[nodiscard]] constexpr auto gravityVector(const auto&... model) const
+			    requires requires(const Derived& site) { detail::call_gravityVector(site, model...); }
+			{ return detail::call_gravityVector(base::self(), model...); }
 
 			/// Straight-line (Euclidean) distance from this point to any other point.
 			template<traits::is_point Point>

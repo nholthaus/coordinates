@@ -503,29 +503,17 @@ inline namespace coordinates
 			using base_tuple_type = frameOfReference<HorizontalDatum, ENUFrame<HorizontalDatum>, CartesianTuple>::base_frame_type::tuple_type;
 
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
-
-				auto N = std::get<0>(point);
-				auto E = std::get<1>(point);
-				auto D = std::get<2>(point);
-
-				return CartesianTuple(E, N, -D);
+				const auto [north, east, down] = point;
+				return {east, north, -down};
 			}
 
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& data, Args...)
 			{
-				// Source: https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-				// NOTE: the origin is assumed to be in the same datum as the point.
-
-				auto E = std::get<0>(point);
-				auto N = std::get<1>(point);
-				auto U = std::get<2>(point);
-
-				return CartesianTuple(N, E, -U);
+				// Swapping north and east and reversing the vertical axis is its own inverse.
+				return convertToBaseFrame(point, data);
 			}
 
 			[[nodiscard]] static CartesianTuple rotateToECEF(const tuple_type& ned, const FrameData& f)
@@ -548,17 +536,10 @@ inline namespace coordinates
 		template<class HorizontalDatum>
 		struct AERFrame : frameOfReference<HorizontalDatum, NEDFrame<HorizontalDatum>, SphericalTuple>
 		{
-			using tuple_type      = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>::tuple_type;
-			using base_tuple_type = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>::base_frame_type::tuple_type;
+			using tuple_type      = SphericalTuple;
+			using base_tuple_type = typename NEDFrame<HorizontalDatum>::tuple_type;
 
-			/**
-			 * @brief		converts Az/El/Range to ECEF
-			 * @details
-			 * @param[in]	point	Point to convert in Azimuth, Elevation, Range format from the local
-			 *						horizontal plane of the observer.
-			 * @param[in]	f		frame data, which must include the geodetic origin of the 'observer'
-			 * @returns		equivalent ECEF coordinate
-			 */
+			/// Express a look angle and range in the observer's north, east and down axes.
 			template<class... Args>
 			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
 			{
@@ -576,32 +557,21 @@ inline namespace coordinates
 				return base_tuple_type(n, e, d);
 			}
 
-			/**
-			 * @brief		converts ECEF coordinates (relative to an arbitrary observer) to azimuth, elevation,
-			 *				and range relative to the observers local NED frame.
-			 * @details
-			 * @param[in]	point	Point to convert as an ECEF tuple.
-			 * @param[in]	f		frame data, which must include the geodetic origin of the 'observer'
-			 * @returns		equivalent az/el/range from observer
-			 */
+			/// Azimuth runs clockwise from north. A vertical sightline has zero azimuth by convention.
 			template<class... Args>
 			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...)
 			{
-				// source: http://mathworld.wolfram.com/SphericalCoordinates.html
+				const auto [north, east, down] = point;
+				const auto horizontal = hypot(north, east);
+				const auto range      = hypot(horizontal, down);
+				if (range == 0_m)
+					return {};
 
-				meters<> x = std::get<0>(point);
-				meters<> y = std::get<1>(point);
-				meters<> z = std::get<2>(point);
-
-				// calculate spherical coordinates
-				meters<>  range = sqrt(pow<2>(x) + pow<2>(y) + pow<2>(z));
-				degrees<> az    = atan2(y, x);
-				degrees<> el    = (range != 0_m) ? degrees(acos(z / range) - 90_deg) : 0_deg;
-
-				// positive az
-				az = az < 0.0_deg ? az + 360.0_deg : az;
-
-				return tuple_type(az, el, range);
+				degrees<> azimuth = horizontal == 0_m ? 0_deg : degrees<>(atan2(east, north));
+				if (azimuth < 0_deg)
+					azimuth += 360_deg;
+				// Retain small horizontal offsets even when down / range rounds to +/-1.
+				return {azimuth, degrees<>(atan2(-down, horizontal)), range};
 			}
 		};
 	}    // namespace coordinateFrames

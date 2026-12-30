@@ -163,8 +163,7 @@ inline namespace coordinates
 			delta = CartesianTuple(vx * interval.elapsed, vy * interval.elapsed, vz * interval.elapsed);
 		else
 			delta = CartesianTuple(finish.x() - start.x(), finish.y() - start.y(), finish.z() - start.z());
-		const FrameData axes(Geodetic2DFrame<Horizontal>::convertFromBaseFrame(CartesianTuple(start.x(), start.y(), start.z())), interval.from);
-		const auto      enu = ENUFrame<Horizontal>::rotateFromECEF(delta, axes);
+		const auto enu = ENUFrame<Horizontal>::rotateFromECEF(delta, motion_detail::localAxes(start));
 		return Result{P(finish), enu.x(), enu.y(), enu.z(), std::move(estimate)};
 	}
 }    // namespace coordinates

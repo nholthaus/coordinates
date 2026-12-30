@@ -36,6 +36,7 @@
 
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "frameOfReference.h"
 #include "units.h"
@@ -281,6 +282,30 @@ inline namespace coordinates
 		else
 			pointTo.setPoint(typename point_traits<PointTo>::tuple_type(std::get<0>(result), std::get<1>(result), std::get<2>(result)));
 	}
+
+	namespace dispatchers
+	{
+		/// Only equal frame data permit the nearest common Cartesian frame.
+		/// Otherwise resolve both points to the root, each at its own origin and date.
+		template<is_point L, is_point R>
+		[[nodiscard]] auto cartesianPair(const L& lhs, const R& rhs)
+		{
+			static_assert(is_convertible_point<L, R>, "No known conversion between point types.");
+			using Left  = typename point_traits<L>::reference_frame;
+			using Right = typename point_traits<R>::reference_frame;
+			using Near  = typename least_common_cartesian_ancestor<Left, Right>::type;
+			using Root  = typename lowest_base_frame<Left>::type;
+
+			const auto left  = lhs.frameData();
+			const auto right = rhs.frameData();
+			const auto inFrame = [&]<class Frame>()
+			{
+				return std::pair{convert<Left, Frame>(lhs.point(), left, left),
+				                 convert<Right, Frame>(rhs.point(), right, right)};
+			};
+			return left == right ? inFrame.template operator()<Near>() : inFrame.template operator()<Root>();
+		}
+	}    // namespace dispatchers
 }    // namespace coordinates
 
 //----------------------------------
@@ -290,64 +315,14 @@ inline namespace coordinates
 template<is_point PointLhs, is_point PointRhs>
 bool operator==(const PointLhs& lhs, const PointRhs& rhs)
 {
-	static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
-
-	// convert both points to the nearest frame of reference which is Cartesian.
-	CartesianTuple l;
-	CartesianTuple r;
-
-	// if the frame data is the same, use the nearest cartesian reference
-	if (lhs.frameData() == rhs.frameData())
-	{
-		using LCA = least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-		l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-		r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-	}
-	// otherwise, use the base reference to make sure all necessary conversions are performed.
-	else
-	{
-		using LCA = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
-
-		l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-		r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-	}
-
-	const auto x0 = std::get<0>(l);
-	const auto y0 = std::get<1>(l);
-	const auto z0 = std::get<2>(l);
-	const auto x1 = std::get<0>(r);
-	const auto y1 = std::get<1>(r);
-	const auto z1 = std::get<2>(r);
-
-	return (x0 == x1 && y0 == y1 && z0 == z1);
+	const auto [l, r] = coordinates::dispatchers::cartesianPair(lhs, rhs);
+	return l == r;
 }
 
 template<is_point PointLhs, is_point PointRhs>
 bool operator!=(const PointLhs& lhs, const PointRhs& rhs)
 {
-	// convert both points to the nearest frame of reference which is Cartesian.
-	CartesianTuple l;
-	CartesianTuple r;
-
-	// if the frame data is the same, use the nearest cartesian reference
-	if (lhs.frameData() == rhs.frameData())
-	{
-		using LCA = least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-		l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-		r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-	}
-	// otherwise, use the base reference to make sure all necessary conversions are performed.
-	else
-	{
-		using LCA = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
-
-		l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-		r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-	}
-
-	return l != r;
+	return !(lhs == rhs);
 }
 
 template<is_cartesian_point Point>

@@ -59,6 +59,19 @@ inline namespace coordinates
 		using EcefW  = AngularRateVector<coordinateFrames::ECEFFrame<WgsH>>;
 	};
 
+	TEST_F(KinematicsTest, rotatingFrameTermsUseTheRateAsReceiver)
+	{
+		constexpr EcefW spin({}, {}, 1_rad / 1_s);
+		constexpr Vector<ECEFFrame<WgsH>> offset(2_m, 0_m, 0_m);
+		constexpr EcefV speed(3_mps, 0_mps, 0_mps);
+		static_assert(spin.tangentialVelocity(offset).y() == 2_mps);
+		static_assert(spin.centrifugalAcceleration(offset).x() == 2_mps / 1_s);
+		static_assert(spin.coriolisAcceleration(speed).y() == 6_mps / 1_s);
+		const PositionGeodetic<Wgs> site(42_deg, -71_deg, 0_m);
+		const NedV north(1_mps, 0_mps, 0_mps, site);
+		EXPECT_EQ(site.transportRate(north).vector(), transportRate(site, north).vector());
+	}
+
 	TEST_F(KinematicsTest, stateVectorsAreVectors)
 	{
 		EXPECT_TRUE((coordinates::traits::is_vector<VelocityVector<coordinateFrames::ECEFFrame<WgsH>>>));

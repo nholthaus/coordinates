@@ -322,14 +322,14 @@ inline namespace coordinates
 	TEST_F(EntityTest, lookAnglesKeepSiteEpochAndHorizontalFrame)
 	{
 		const PositionGeodetic<Wgs> site(0_deg, 0_deg, 100_m, 2024.25_yr);
-		const auto beam = ray(site, 90_deg, 0_deg);
+		const auto beam = site.ray(90_deg, 0_deg);
 		static_assert(std::same_as<decltype(beam), const RayECEF<Wgs>>);
 		EXPECT_EQ(beam.origin().date(), site.date());
 		EXPECT_EQ(beam.direction().date(), site.date());
 		EXPECT_EQ(beam.pointAt(10_m).date(), site.date());
 		EXPECT_NEAR(beam.pointAt(10_m).y().raw(), 10, 1e-9);
 		const PositionECEF<Wgs> ecef = site;
-		const auto other = ray(ecef, 90_deg, 0_deg);
+		const auto other = ecef.ray(90_deg, 0_deg);
 		EXPECT_EQ(other.origin().date(), site.date());
 		EXPECT_EQ(other.direction().date(), site.date());
 		EXPECT_NEAR(other.pointAt(10_m).y().raw(), 10, 1e-9);

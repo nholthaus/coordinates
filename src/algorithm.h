@@ -224,101 +224,28 @@ inline namespace coordinates
 	}
 
 	/**
-	 * @brief		Calculates the distance between two points.
-	 * @details		The distance calculated is the straight-line slant range <i>from</i> lhs <i>to</i> rhs.
-	 * @param[in]	lhs	Point the calculate the distance <i>from</i>.
-	 * @param[in]	rhs	Point to calculate the distance <i>to</i>.
-	 * @returns		distance between the two points, in units of `distance_unit`, which defaults to
-	 *				meters.
-	 */
-	template<class PointLhs, class PointRhs, class distance_unit = meters<>>
-	distance_unit distance(const PointLhs& lhs, const PointRhs& rhs)
-	{
-		static_assert(is_point<PointLhs>, "Template parameter `PointLhs` does not satisfy the `point` concept.");
-		static_assert(is_point<PointRhs>, "Template parameter `PointRhs` does not satisfy the `point` concept.");
-		static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
-
-		// if the origins match, perform a direct comparison
-		if (lhs.frameData() == rhs.frameData())
-		{
-			// convert both points to the nearest frame of reference which is Cartesian.
-			using LCA =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			distance_unit x0 = std::get<0>(l);
-			distance_unit y0 = std::get<1>(l);
-			distance_unit z0 = std::get<2>(l);
-			distance_unit x1 = std::get<0>(r);
-			distance_unit y1 = std::get<1>(r);
-			distance_unit z1 = std::get<2>(r);
-
-			// 3-D distance formula
-			return sqrt(pow<2>(x1 - x0) + pow<2>(y1 - y0) + pow<2>(z1 - z0));
-		}
-		// otherwise, convert to ECEF
-		else
-		{
-			// convert both points to the nearest frame of reference which is Cartesian.
-			using LCA = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
-
-			auto l = convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData());
-			auto r = convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData());
-
-			distance_unit x0 = std::get<0>(l);
-			distance_unit y0 = std::get<1>(l);
-			distance_unit z0 = std::get<2>(l);
-			distance_unit x1 = std::get<0>(r);
-			distance_unit y1 = std::get<1>(r);
-			distance_unit z1 = std::get<2>(r);
-
-			// 3-D distance formula
-			return sqrt(pow<2>(x1 - x0) + pow<2>(y1 - y0) + pow<2>(z1 - z0));
-		}
-	}
-
-	/**
 	 * @brief		Calculates the squared straight-line distance between two points.
-	 * @details		The squared straight-line (slant) distance from lhs to rhs, skipping the square root of
-	 *				`distance`. For relative comparisons (nearest-neighbour, range gating) the square root is
-	 *				wasted work; comparing squared distances against a squared threshold gives the same ordering
-	 *				at lower cost. The result is an area (`distance_unit` squared, e.g. `m^2`).
-	 * @tparam		PointLhs		point type to measure from.
-	 * @tparam		PointRhs		point type to measure to.
-	 * @tparam		distance_unit	length unit the points are reduced to before squaring; defaults to meters.
-	 * @param[in]	lhs	Point to calculate the distance from.
-	 * @param[in]	rhs	Point to calculate the distance to.
-	 * @return		squared distance between the two points, as an area.
+	 * @details		Reduce each coordinate to `distance_unit` before subtraction. Comparing
+	 *				squared ranges avoids a square root for nearest-neighbour or range tests.
+	 * @return		Squared distance in units of `distance_unit` squared, by default square metres.
 	 */
 	template<class PointLhs, class PointRhs, class distance_unit = meters<>>
 	auto distanceSquared(const PointLhs& lhs, const PointRhs& rhs) -> decltype(pow<2>(distance_unit{}))
 	{
-		static_assert(is_point<PointLhs>, "Template parameter `PointLhs` does not satisfy the `point` concept.");
-		static_assert(is_point<PointRhs>, "Template parameter `PointRhs` does not satisfy the `point` concept.");
-		static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
+		const auto [l, r] = dispatchers::cartesianPair(lhs, rhs);
+		const distance_unit x0 = l.x(), y0 = l.y(), z0 = l.z();
+		const distance_unit x1 = r.x(), y1 = r.y(), z1 = r.z();
+		return pow<2>(x1 - x0) + pow<2>(y1 - y0) + pow<2>(z1 - z0);
+	}
 
-		// Reduce both points to their nearest common Cartesian frame, then sum the squared axis differences.
-		// A matching frame origin permits the nearest cartesian ancestor; otherwise both route through ECEF.
-		const auto squaredSeparation = [](const auto& l, const auto& r) -> decltype(pow<2>(distance_unit{}))
-		{
-			const distance_unit x0 = std::get<0>(l), y0 = std::get<1>(l), z0 = std::get<2>(l);
-			const distance_unit x1 = std::get<0>(r), y1 = std::get<1>(r), z1 = std::get<2>(r);
-			return pow<2>(x1 - x0) + pow<2>(y1 - y0) + pow<2>(z1 - z0);
-		};
-
-		if (lhs.frameData() == rhs.frameData())
-		{
-			using LCA =
-			        least_common_cartesian_ancestor<typename point_traits<PointLhs>::reference_frame, typename point_traits<PointRhs>::reference_frame>::type;
-			return squaredSeparation(convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData()),
-			                         convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData()));
-		}
-
-		using LCA = lowest_base_frame<typename point_traits<PointLhs>::reference_frame>::type;
-		return squaredSeparation(convert<typename point_traits<PointLhs>::reference_frame, LCA>(lhs.point(), lhs.frameData(), lhs.frameData()),
-		                         convert<typename point_traits<PointRhs>::reference_frame, LCA>(rhs.point(), rhs.frameData(), rhs.frameData()));
+	/**
+	 * @brief		Calculates the straight-line slant range between two points.
+	 * @return		Distance in `distance_unit`, by default metres.
+	 */
+	template<class PointLhs, class PointRhs, class distance_unit = meters<>>
+	distance_unit distance(const PointLhs& lhs, const PointRhs& rhs)
+	{
+		return sqrt(distanceSquared<PointLhs, PointRhs, distance_unit>(lhs, rhs));
 	}
 
 	/**

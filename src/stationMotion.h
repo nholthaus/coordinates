@@ -58,6 +58,14 @@ inline namespace coordinates
 		template<class P>
 		concept local_axes = ecef_position<P> && traits::is_ellipsoid<typename P::datum_type::reference_ellipsoid>;
 
+		/// Convert the anchor through the frame graph once. Displacements need only a rotation.
+		template<local_axes P>
+		[[nodiscard]] FrameData localAxes(const P& anchor)
+		{
+			const PositionGeodetic<Datum<typename P::datum_type>> origin(anchor);
+			return FrameData(origin.point(), origin.date());
+		}
+
 		// Epochs are decimal year labels. A unit difference denotes 31,557,600 seconds.
 		[[nodiscard]] constexpr auto epochInterval(years<> to, years<> from)
 		{
@@ -169,7 +177,7 @@ inline namespace coordinates
 		const auto& anchor = *last;
 		if (last == std::ranges::begin(history))
 			return std::nullopt;
-		const FrameData axes(Geodetic2DFrame<typename P::datum_type>::convertFromBaseFrame(CartesianTuple(anchor.x(), anchor.y(), anchor.z())), anchor.date());
+		const auto axes = motion_detail::localAxes(anchor);
 
 		// Subtract locally before rotating, retaining small displacements at Earth-radius coordinates.
 		struct Observation

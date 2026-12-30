@@ -60,6 +60,36 @@ namespace
 	template<class Velocity, class Radius>
 	concept CanChangeToInertial = requires(Velocity v, Radius r) { relativeTo<Inertial>(v, r); };
 
+	template<class Velocity, class Radius>
+	concept HasInertialObserver = requires(Velocity v, Radius r) { v.template relativeTo<Inertial>(r); };
+
+	template<class Velocity, class Axes>
+	concept CanExpressIn = requires(Velocity v, EarthRotation at) { v.template expressedIn<Axes>(at); };
+
+	TEST(Inertial, memberQueriesKeepObserverAndAxesSeparate)
+	{
+		constexpr RelativeVelocity<Fixed> parked{};
+		constexpr Vector<Fixed, units::length::feet<>> radius(10000_ft, 0_ft, 0_ft);
+		constexpr EarthRotation at(6_hr);
+		constexpr auto moving = parked.relativeTo<Inertial>(radius);
+		constexpr auto orbit = moving.expressedIn<Inertial>(at);
+		static_assert(std::same_as<decltype(moving), const RelativeVelocity<Inertial, Fixed>>);
+		static_assert(std::same_as<decltype(orbit), const RelativeVelocity<Inertial>>);
+		static_assert(std::same_as<decltype(orbit.speed()), units::velocity::meters_per_second<>>);
+		static_assert(!HasInertialObserver<decltype(moving), Vector<Fixed>>);
+		static_assert(!HasInertialObserver<decltype(parked), Vector<Inertial>>);
+		static_assert(!HasInertialObserver<decltype(parked), VelocityVector<Fixed>>);
+		static_assert(!CanExpressIn<decltype(moving), Fixed>);
+		static_assert(!CanExpressIn<decltype(moving), ECIFrame<horizontalDatums::ITRF2014>>);
+		static_assert(moving.value.components() == relativeTo<Inertial>(parked, radius).value.components());
+		static_assert(orbit.value.components() == expressedIn<Inertial>(moving, at).value.components());
+
+		// A radius of 10,000 international feet is 3048 metres.
+		EXPECT_EQ(parked.speed(), 0_mps);
+		EXPECT_NEAR(moving.speed().raw(), 3048.0 * 7.2921150e-5, 1e-13);
+		EXPECT_NEAR(orbit.speed().raw(), moving.speed().raw(), 1e-13);
+	}
+
 	TEST(Inertial, parkedAtEquatorChangesSpeedOnlyWithObserver)
 	{
 		constexpr Vector<Fixed> site(6378137_m, 0_m, 0_m);
@@ -90,10 +120,12 @@ namespace
 		site.setFrameData(FrameData(2024.5_yr));
 		RelativeVelocity<Fixed> parked{};
 		EXPECT_THROW((void)relativeTo<Inertial>(parked, site), std::invalid_argument);
+		EXPECT_THROW((void)parked.relativeTo<Inertial>(site), std::invalid_argument);
 		parked.value.setFrameData(site.frameData());
-		const auto moving = relativeTo<Inertial>(parked, site);
+		const auto moving = parked.relativeTo<Inertial>(site);
 		EXPECT_EQ(moving.value.date(), site.date());
-		EXPECT_EQ(expressedIn<Inertial>(moving, EarthRotation(6_hr)).value.date(), site.date());
+		const auto orbit = moving.expressedIn<Inertial>(EarthRotation(6_hr));
+		EXPECT_EQ(orbit.value.date(), site.date());
 	}
 
 	TEST(Inertial, reachesGeodeticThroughEarthFixed)

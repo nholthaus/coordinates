@@ -96,7 +96,7 @@ inline namespace coordinates
 	TEST_F(MotionPredictionTest, usesExplicitEpochsAndReturnsModelDiagnostics)
 	{
 		const Model model{Velocity(1.0e-9_mps, -2.0e-9_mps, 3.0e-9_mps)};
-		const auto  result = predictMotion(origin, 2020.25_yr, 2021.75_yr, model);
+		const auto  result = origin.predictMotion(2020.25_yr, 2021.75_yr, model);
 		static_assert(std::same_as<decltype(result.position), Position>);
 		static_assert(std::same_as<decltype(result.estimate), Model::Estimate>);
 		static_assert(std::same_as<decltype(result.east), units::length::meters<>>);

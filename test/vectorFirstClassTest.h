@@ -368,6 +368,24 @@ inline namespace coordinates
 		EXPECT_NEAR(0.5, ratio.components().y().raw(), 1.0e-8);
 	}
 
+	TEST_F(VectorFirstClassTest, mountInheritsItsLocalOrigin)
+	{
+		using Mount = BodyFrame<ENUFrame<Wgs>, Offset<0_m, 0_m, 0_m>>;
+		static_assert(traits::detail::usesLocalOrigin<Mount>());
+		const PositionGeodetic<Wgs> a(0_deg, 0_deg, 0_m), b(0_deg, 90_deg, 0_m);
+		Vector<Mount> east(1_m, 0_m, 0_m);
+		east.setFrameData(FrameData(b.point(), 2024_yr));
+		Vector<Mount, centimeters<>> atA;
+		atA.setFrameData(FrameData(a.point(), 2024_yr));
+		atA = east;
+		EXPECT_UNITS_NEAR(0_cm, atA.x(), 1e-5_cm);
+		EXPECT_UNITS_NEAR(-100_cm, atA.z(), 1e-5_cm);
+		const Vector<Mount, centimeters<>> atB = east;
+		EXPECT_EQ(atB.x(), 100_cm);
+		EXPECT_EQ(atB.frameData(), east.frameData());
+		EXPECT_THROW((void) (atA + atB), std::logic_error);
+	}
+
 	// A user-defined child with a local ancestor exercises the generic conversion graph.
 	struct LocalVectorFrame : BodyFrame<ENUFrame<datums::WGS84_G1674>, Offset<0.0_m, 0.0_m, 0.0_m>> {};
 	inline namespace traits

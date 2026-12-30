@@ -23,7 +23,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -31,7 +30,6 @@
 #include "algorithm.h"
 #include "coordinates_fwd.h"
 #include "dted.h"
-#include "positionAER.h"
 #include "positionECEF.h"
 #include "positionGeodetic.h"
 #include "ray.h"
@@ -60,22 +58,11 @@ inline namespace coordinates
 		[[nodiscard]] std::pair<degrees<T>, degrees<T>> lookAngles(const PositionGeodetic<Datum>& observer,
 		                                                        const CartesianTuple& directionECEF)
 		{
-			const T dx = std::get<0>(directionECEF).value();
-			const T dy = std::get<1>(directionECEF).value();
-			const T dz = std::get<2>(directionECEF).value();
-
-			const radians<T> lat = observer.latitude().template to<radians<T>>();
-			const radians<T> lon = observer.longitude().template to<radians<T>>();
-
-			const T sLat = sin(lat).value(), cLat = cos(lat).value();
-			const T sLon = sin(lon).value(), cLon = cos(lon).value();
-
-			const T east  = (-sLon) * dx + (cLon) *dy;
-			const T north = (-sLat * cLon) * dx + (-sLat * sLon) * dy + (cLat) *dz;
-			const T up    = (cLat * cLon) * dx + (cLat * sLon) * dy + (sLat) *dz;
-
-			const degrees<T> azimuth   = radians<T>(std::atan2(east, north));
-			const degrees<T> elevation = radians<T>(std::atan2(up, std::hypot(east, north)));
+			const FrameData axes(observer.point(), observer.date());
+			const auto [east, north, up] = ENUFrame<Datum>::rotateFromECEF(directionECEF, axes);
+			// Keep the signed bearing and resolve elevation even for nearly vertical rays.
+			const degrees<T> azimuth   = radians<T>(std::atan2(east.raw(), north.raw()));
+			const degrees<T> elevation = radians<T>(std::atan2(up.raw(), std::hypot(east.raw(), north.raw())));
 			return {azimuth, elevation};
 		}
 	}
@@ -482,7 +469,7 @@ inline namespace coordinates
 			if (!origin)
 				return std::unexpected(origin.error());
 			atOrigin.m_observerGeodetic = *origin;
-			const auto [azimuth, elevation] = terrainDetail::lookAngles<T>(atOrigin.observer(), ray.direction().vector());
+			const auto [azimuth, elevation] = terrainDetail::lookAngles<T>(atOrigin.observer(), ray.direction().components());
 			return atOrigin.tryTerrainIntersection(azimuth, elevation);
 		}    //----------------------------------
 		//  VIEWSHED OVERLAY IMAGE
@@ -719,41 +706,6 @@ inline namespace coordinates
 			return m_opt.useEarthCurvature ? (range * range) / (2.0 * radius) : meters<T>{};
 		}
 
-		[[nodiscard]] std::tuple<meters<T>, meters<T>, meters<T>> directionENUTo_(const PositionGeodetic<Datum>& tgt) const
-		{
-			// Convert both to ECEF, then rotate delta into the observer's ENU frame.
-			const PositionECEF<Datum> eObs(m_observerGeodetic);
-			const PositionECEF<Datum> eTgt(tgt);
-
-			const auto xo = std::get<0>(eObs.point());
-			const auto yo = std::get<1>(eObs.point());
-			const auto zo = std::get<2>(eObs.point());
-
-			const auto xt = std::get<0>(eTgt.point());
-			const auto yt = std::get<1>(eTgt.point());
-			const auto zt = std::get<2>(eTgt.point());
-
-			const auto dx = xt - xo;
-			const auto dy = yt - yo;
-			const auto dz = zt - zo;
-
-			const radians<T> lat = m_observerGeodetic.latitude().template to<radians<T>>();
-			const radians<T> lon = m_observerGeodetic.longitude().template to<radians<T>>();
-
-			const auto sLat = sin(lat);
-			const auto cLat = cos(lat);
-			const auto sLon = sin(lon);
-			const auto cLon = cos(lon);
-
-			// Standard ECEF->ENU rotation (right-handed ENU).
-			const auto east  = (-sLon) * dx + (cLon) *dy;
-			const auto north = (-sLat * cLon) * dx + (-sLat * sLon) * dy + (cLat) *dz;
-			const auto up    = (cLat * cLon) * dx + (cLat * sLon) * dy + (sLat) *dz;
-
-			return {east, north, up};
-		}
-
-
 		/**
 		 * @brief Compute the maximum along-surface range for an az/el ray before it hits the reference ellipsoid.
 		 *
@@ -766,35 +718,15 @@ inline namespace coordinates
 		 */
 		[[nodiscard]] std::optional<meters<T>> ellipsoidCapRange_(const degrees<T> azimuth, const degrees<T> elevation) const
 		{
-			// Choose any arbitrary range (scale doesn't matter for ray direction)
-			const meters<T> kRange{1};
-
-			// Build an AER "point" at (az, el, range) from the observer origin.
-			// (No manual radians conversion needed if your azimuth/elevation are already angle units.)
-			const PositionAER<Datum> aer(azimuth, elevation, kRange, m_observerGeodetic);
-
-			// Convert that AER offset into an ENU offset (still relative to the same origin)
-			const PositionENU<Datum> enu(aer);
-
-			// Convert observer and ENU-tip into ECEF
-			const PositionECEF<Datum> eObs(m_observerGeodetic);
-			PositionECEF<Datum>       eTip(enu);
-
-			// Direction in ECEF is just (tip - origin)
-			eTip -= eObs;
-
-			// If intersectRay wants a tuple<meters, meters, meters>
-			const auto dir   = eTip.point(); // (dx, dy, dz) in meters
-			const auto isect = eObs.intersectRay(dir);
-
+			// Rotate the free direction directly. Subtracting two Earth-sized positions loses precision.
+			const auto beam  = coordinates::ray(m_observerGeodetic, azimuth, elevation);
+			const auto isect = beam.origin().intersectRay(beam.direction().components());
 			if (!isect.hitEllipsoid())
 				return std::nullopt;
 
-			// Hit -> geodetic -> geodesic inverse as before
-			const PositionECEF<Datum>     eHit(isect.ellipsoidECEF());
-			const PositionGeodetic<Datum> gHit(eHit);
-			const auto                    inv = coordinates::geodesicInverse(m_observerGeodetic, gHit);
-			return inv.distance().template to<units::length::meters<T>>();
+			const PositionECEF<Datum>     hit(isect.ellipsoidECEF(), isect.date());
+			const PositionGeodetic<Datum> surface = hit;
+			return coordinates::geodesicDistance(m_observerGeodetic, surface);
 		}
 
 		// March in surface distance until a sample is on or below the terrain. Then bisect

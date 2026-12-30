@@ -47,6 +47,7 @@
 //	INCLUDES
 //------------------------
 
+#include <concepts>
 #include <cstddef>
 
 #include <units.h>
@@ -131,85 +132,27 @@ inline namespace coordinates
 		//	----------------------------------------------------------------------------
 		//	convert_fast_path<From, To>
 		//  ----------------------------------------------------------------------------
-		///	@brief		Optional direct conversion between two specific local frames, bypassing the ECEF
-		///				intermediate.
-		///	@details	Most frame pairs convert through the two-hop ECEF path in `Coordinate`'s converting
-		///				constructor. A few pairs have a closed-form shortcut: NED<->ENU is a pure axis swap, and
-		///				ENU/NED->AER is direct trig. Those live here, keyed on the (source, destination) frame
-		///				pair, so the shortcut is isolated to this hook rather than smeared through the body. The
-		///				primary template declares NO shortcut (`has_shortcut = false`); a specialization that
-		///				provides one sets it `true` and implements `apply(sourceTuple, sharedOrigin)`.
-		///	@tparam		From	the source frame.
-		///	@tparam		To		the destination frame.
-		//  ----------------------------------------------------------------------------
+		/// Specialize for a direct conversion between two local frames at the same origin.
+		/// A specialization supplies has_shortcut and apply(sourceTuple).
 		template<class From, class To>
 		struct convert_fast_path
 		{
 			static constexpr bool has_shortcut = false;
 		};
 
-		/// NED -> ENU: pure axis swap `(N,E,D) -> (E,N,-D)`.
-		template<class Datum>
-		struct convert_fast_path<coordinateFrames::NEDFrame<Datum>, coordinateFrames::ENUFrame<Datum>>
+		/// Keep the original shortcut interface. The graph already takes the shortest path through
+		/// ENU or NED when both origins agree, so the frame edges own all axis and angle calculations.
+		template<class From, class To>
+		    requires(!std::same_as<From, To> &&
+		             (std::same_as<From, ENUFrame<typename From::datum_type>> || std::same_as<From, NEDFrame<typename From::datum_type>>) &&
+		             (std::same_as<To, ENUFrame<typename From::datum_type>> || std::same_as<To, NEDFrame<typename From::datum_type>> ||
+		              std::same_as<To, AERFrame<typename From::datum_type>>))
+		struct convert_fast_path<From, To>
 		{
 			static constexpr bool has_shortcut = true;
-			static CartesianTuple apply(const CartesianTuple& ned) noexcept
+			static typename To::tuple_type apply(const CartesianTuple& point) noexcept
 			{
-				return CartesianTuple(std::get<1>(ned), std::get<0>(ned), -std::get<2>(ned));
-			}
-		};
-
-		/// ENU -> NED: pure axis swap `(E,N,U) -> (N,E,-U)`.
-		template<class Datum>
-		struct convert_fast_path<coordinateFrames::ENUFrame<Datum>, coordinateFrames::NEDFrame<Datum>>
-		{
-			static constexpr bool has_shortcut = true;
-			static CartesianTuple apply(const CartesianTuple& enu) noexcept
-			{
-				return CartesianTuple(std::get<1>(enu), std::get<0>(enu), -std::get<2>(enu));
-			}
-		};
-
-		namespace detail
-		{
-			/// Shared closed-form for a local Cartesian vector (given its east/north/up components) to
-			/// azimuth/elevation/range: azimuth CW from North in [0,360), elevation above horizon, range the
-			/// 3-D magnitude. Used by the ENU->AER and NED->AER shortcuts.
-			inline SphericalTuple enuToAer(units::length::meters<> east, units::length::meters<> north, units::length::meters<> up) noexcept
-			{
-				const auto horiz = sqrt(pow<2>(east) + pow<2>(north));
-				const auto range = sqrt(pow<2>(horiz) + pow<2>(up));
-
-				units::angle::degrees<> azimuth(atan2(east, north));
-				if (azimuth < units::angle::degrees<>{0.0})
-					azimuth += units::angle::degrees<>{360.0};
-
-				const units::angle::degrees<> elevation =
-				        (range != units::length::meters<>{0.0}) ? units::angle::degrees<>(atan2(up, horiz)) : units::angle::degrees<>{0.0};
-
-				return SphericalTuple(azimuth, elevation, range);
-			}
-		}    // namespace detail
-
-		/// ENU -> AER: direct look-angle trig `(E,N,U) -> (az,el,range)`.
-		template<class Datum>
-		struct convert_fast_path<coordinateFrames::ENUFrame<Datum>, coordinateFrames::AERFrame<Datum>>
-		{
-			static constexpr bool has_shortcut = true;
-			static SphericalTuple apply(const CartesianTuple& enu) noexcept
-			{
-				return detail::enuToAer(std::get<0>(enu), std::get<1>(enu), std::get<2>(enu));
-			}
-		};
-
-		/// NED -> AER: direct look-angle trig `(N,E,D) -> (az,el,range)` with `U = -D`.
-		template<class Datum>
-		struct convert_fast_path<coordinateFrames::NEDFrame<Datum>, coordinateFrames::AERFrame<Datum>>
-		{
-			static constexpr bool has_shortcut = true;
-			static SphericalTuple apply(const CartesianTuple& ned) noexcept
-			{
-				return detail::enuToAer(std::get<1>(ned), std::get<0>(ned), -std::get<2>(ned));
+				return coordinates::convert<From, To>(point);
 			}
 		};
 	}    // namespace traits

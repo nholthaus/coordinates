@@ -124,8 +124,7 @@ inline namespace coordinates
 			validateSurveySite(expected);
 
 			const CartesianTuple delta(actual.x() - expected.x(), actual.y() - expected.y(), actual.z() - expected.z());
-			const FrameData      axes(Geodetic2DFrame<Horizontal>::convertFromBaseFrame(expected.point()), observed.epoch());
-			const auto           enu = ENUFrame<Horizontal>::rotateFromECEF(delta, axes);
+			const auto           enu = ENUFrame<Horizontal>::rotateFromECEF(delta, localAxes(expected));
 			if (!std::isfinite(enu.x().raw()) || !std::isfinite(enu.y().raw()) || !std::isfinite(enu.z().raw()))
 				throw std::overflow_error("Nonfinite survey residual");
 			return Reconciliation<P, Prediction>{P(expected), enu.x(), enu.y(), enu.z(), std::move(motion)};

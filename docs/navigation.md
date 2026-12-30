@@ -11,21 +11,21 @@ const Point start(42_deg, -71_deg, 0_m);
 const Point end(42_deg, -70_deg, 0_m);
 const Point fix(41.9_deg, -70.5_deg, 0_m);
 
-const auto station = alongTrackDistance(fix, start, end);
-const auto offset  = crossTrackDistance(fix, start, end);
-const auto foot    = pointAlongTrack(start, end, station);
+const auto station = fix.alongTrackDistance(start, end);
+const auto offset  = fix.crossTrackDistance(start, end);
+const auto foot    = start.pointAlongTrack(end, station);
 ```
 
-The nearest point is 41.425 km along the geodesic. The fix is 11.228 km to its right, so its offset is positive. Stations before the start are negative and stations beyond the end exceed the leg length. For the midpoint, use `fractionAlongTrack(start, end, 0.5)`. Fractions run from 0 to 1, inclusive.
+The nearest point is 41.425 km along the geodesic. The fix is 11.228 km to its right, so its offset is positive. Stations before the start are negative and stations beyond the end exceed the leg length. For the midpoint, use `start.fractionAlongTrack(end, 0.5)`. Fractions run from 0 to 1, inclusive.
 
 Use the same geodetic type, datum and epoch throughout. Horizontal calculations ignore altitude. A waypoint keeps the starting altitude and frame data, even at the end of the leg.
 
 For a constant heading, use a rhumb line.
 
 ```cpp
-const auto course      = rhumbBearing(start, end);
-const auto rhumbLength = rhumbDistance(start, end);
-const auto next        = rhumbDestination(start, course, 12_nmi);
+const auto course      = start.rhumbBearingTo(end);
+const auto rhumbLength = start.rhumbDistanceTo(end);
+const auto next        = start.rhumbDestination(course, 12_nmi);
 ```
 
 Both paths return surface lengths tagged `ranges::Geodesic`. A rhumb length belongs to the constant-course path. Its value can exceed the shortest geodesic distance. The inverse uses the shorter longitude span, choosing east on an exact half-turn. Course is clockwise from north. The direct calculation requires a nonnegative distance and wraps longitude at the date line.
@@ -33,9 +33,10 @@ Both paths return surface lengths tagged `ranges::Geodesic`. A rhumb length belo
 ## Crossings and turns
 
 ```cpp
-const auto crossing = intersection(start, 62_deg, end, 310_deg);
-const auto hit      = radialIntercept(fix, 0_deg, start, end);
-const auto arc      = turnArc(start, fix, end, turnRadius(180_kts, 30_deg));
+const auto crossing = start.intersection(62_deg, end, 310_deg);
+const auto hit      = fix.radialIntercept(0_deg, start, end);
+const auto radius   = turnRadius(180_kts, 30_deg);
+const auto arc      = start.turnArc(fix, end, radius);
 ```
 
 `intersection` looks forward along both geodesics. `radialIntercept` requires the point on the forward radial to fall between the leg endpoints, inclusive. Here the northbound radial meets the leg at the same point as `foot`. Both crossings inherit altitude and frame data from `start`. Check the optional before using the result. An empty optional means there is no resolved local crossing.

@@ -374,9 +374,10 @@ jobs:
 
               constexpr Vector<Fixed> radius(6378137_m, 0_m, 0_m);
               constexpr RelativeVelocity<Fixed> parked{};
-              constexpr auto moving = relativeTo<Inertial>(parked, radius);
-              constexpr auto orbit = expressedIn<Inertial>(moving, at);
-              static_assert(orbit.value.magnitudeSquared() > 465_mps * 465_mps);
+              constexpr auto moving = parked.relativeTo<Inertial>(radius);
+              constexpr auto orbit = moving.expressedIn<Inertial>(at);
+              if (orbit.speed() < 465_mps || orbit.speed() > 466_mps)
+                  return 1;
 
               Entity<datums::WGS84_G1674> aircraft(ECEF(6378137_m, 0_m, 0_m));
               const auto linear = 2_mps / 1_s;
@@ -387,7 +388,7 @@ jobs:
                   return 1;
 
               constexpr LLA start(42_deg, -71_deg, 0_m), end(42_deg, -70_deg, 0_m);
-              static_assert(normalGravity(start).value() > 9.8);
+              static_assert(start.normalGravity().value() > 9.8);
               constexpr auto air = standardAtmosphere(heights::Geometric{0_m});
               static_assert(air.pressure.value() == 101325);
               constexpr ECEF origin(6378137_m, 0_m, 0_m);
@@ -401,7 +402,7 @@ jobs:
               const LLA next = start.destination(90_deg, 1_km);
               if (next.longitude() <= start.longitude())
                   return 1;
-              const auto halfway = fractionAlongTrack(start, end, 0.5);
+              const auto halfway = start.fractionAlongTrack(end, 0.5);
               if (std::abs(halfway.longitude().value() + 70.5) > 1e-8)
                   return 1;
 
@@ -409,7 +410,7 @@ jobs:
               const PositionECEF<datums::ITRS2014> station(6378137.0_m, 0.0_m, 0.0_m, 2020.0_yr);
               const auto year = units::time::julian_years<>(1.0);
               const HorizontalVelocity drift{0.020_m / year, -0.010_m / year};
-              const auto predicted = propagate(station, drift, 2022.0_yr);
+              const auto predicted = station.propagate(drift, 2022.0_yr);
               const bool correct = predicted.date() == 2022.0_yr
                                 && predicted.x() == station.x()
                                 && predicted.y() > 39.999999999_mm && predicted.y() < 40.000000001_mm

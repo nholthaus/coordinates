@@ -106,6 +106,51 @@ TEST_F(PositionAERTest, keepsDistinctLookAnglesAcrossUnits)
 	EXPECT_UNITS_NEAR(0_m, std::get<2>(ned.point()), 1.0e-12_m);
 }
 
+TEST_F(PositionAERTest, nearVerticalLookPreservesHorizontalOffset)
+{
+	static_assert(std::same_as<least_common_ancestor<ENU::reference_frame, AER::reference_frame>::type, ENU::reference_frame>);
+	constexpr FrameData axes(2024.5_yr);
+	constexpr CartesianTuple offset(1_m, 2_m, 3_m);
+	constexpr auto local = coordinates::convert<ENU::reference_frame, NED::reference_frame>(offset, axes, axes);
+	static_assert(local.x() == 2_m && local.y() == 1_m && local.z() == -3_m);
+
+	// At one metre up and one nanometre north, down/range rounds to -1.
+	const NED target(1.0e-9_m, 0_m, -1_m, Boston, 2024.5_yr);
+	const AER look = target;
+	const ENU enu  = target;
+	const auto raw = coordinates::convert<NED::reference_frame, AER::reference_frame>(target.point());
+	EXPECT_UNITS_NEAR(89.99999994270422_deg, look.elevation(), 1.0e-12_deg);
+	EXPECT_UNITS_NEAR(89.99999994270422_deg, std::get<1>(raw), 1.0e-12_deg);
+	EXPECT_EQ(look.point(), AER(enu).point());
+	EXPECT_EQ(look.frameData(), target.frameData());
+	EXPECT_EQ(look.frameData(), enu.frameData());
+
+	const AER zero = NED(-0.0_m, -0.0_m, 0_m, Boston);
+	EXPECT_UNITS_EQ(0_deg, zero.azimuth());
+	EXPECT_UNITS_EQ(0_deg, zero.elevation());
+	EXPECT_UNITS_EQ(0_m, zero.range());
+}
+
+TEST_F(PositionAERTest, sameLatitudeAndLongitudeStillRequireHeightTranslation)
+{
+	using FeetENU = PositionENU<AER::datum_type, units::length::feet>;
+	const LLA ground(0_deg, 0_deg, 0_m), tower(0_deg, 0_deg, 4_ft);
+	const FeetENU target(-3_ft, 0_ft, 0_ft, ground, 2024_yr);
+	const AER groundView = target;
+	EXPECT_UNITS_EQ(2024_yr, groundView.date());
+	EXPECT_UNITS_NEAR(270_deg, groundView.azimuth(), 1.0e-12_deg);
+	EXPECT_UNITS_EQ(0_deg, groundView.elevation());
+	EXPECT_UNITS_NEAR(3_ft, groundView.range(), 1.0e-12_m);
+
+	// The same target forms a 3-4-5 triangle when seen from the higher origin.
+	const AER towerView(target, tower, 2025_yr);
+	EXPECT_UNITS_EQ(2025_yr, towerView.date());
+	EXPECT_EQ(tower.point(), towerView.frameData().origin);
+	EXPECT_UNITS_NEAR(270_deg, towerView.azimuth(), 1.0e-10_deg);
+	EXPECT_UNITS_NEAR(-53.13010235415598_deg, towerView.elevation(), 1.0e-7_deg);
+	EXPECT_UNITS_NEAR(5_ft, towerView.range(), 1.0e-8_m);
+}
+
 TEST_F(PositionAERTest, prerequisites)
 {
 	// Make sure the ECEF/LLA conversions look OK

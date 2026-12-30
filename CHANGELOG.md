@@ -12,6 +12,13 @@ numeric and packaging fixes, CI hardening, and licensing/documentation.
 
 ### Added
 
+- Positions provide route, local gravity, station motion and sightline
+  operations. Angular rates provide rotational velocity and acceleration
+  terms. Member and free forms share the implementations.
+- A vector attached to a local frame through a fixed mount now respects
+  the inherited origin during conversion and rejects mismatched arithmetic.
+  Direct AER conversion keeps angular precision close to the vertical.
+
 - Assign a direct geodesic result to its position type for the endpoint.
   Use `auto` to keep both the endpoint and the arrival bearing.
 - Add a frame-matched `Vector` displacement directly to a Cartesian point.
