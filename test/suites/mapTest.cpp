@@ -68,6 +68,25 @@ namespace
 		EXPECT_THROW(map.fit(other.project(track[0]), other.project(track[1])), std::invalid_argument);
 	}
 
+	TEST(MapDrawing, ViewportKeepsTheDrawnExtent)
+	{
+		Map map(Equirectangular{});
+		EXPECT_THROW((void) map.viewport(101, 101), std::logic_error);
+		const auto& p = map.projection();
+		map.fit(p.project(-1.0_deg, -2.0_deg), p.project(1.0_deg, 2.0_deg));
+		const LLA site(0.4_deg, 1.0_deg, 3.0_m);
+		map.draw(std::array{site}, Color::Red);
+		const auto view = map.viewport(101, 101);
+		const auto pixel = view.project(site);
+		EXPECT_EQ(pixel.row, 40);
+		EXPECT_EQ(pixel.column, 75);
+		const auto image = map.image(101, 101);
+		EXPECT_EQ(image.rgb()[3 * (pixel.row * 101 + pixel.column) + 1], 0);
+		map.fit(p.project(-1.0_deg, 5.0_deg), p.project(1.0_deg, 7.0_deg));
+		EXPECT_EQ(view.project(site).column, 75);
+		EXPECT_THROW((void) map.viewport(101, 101).project(site), std::out_of_range);
+	}
+
 	TEST(MapDrawing, ClipAtHorizon)
 	{
 		Map         map(Orthographic(0.0_deg, 0.0_deg));

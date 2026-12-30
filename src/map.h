@@ -5,6 +5,7 @@
 #include "image.h"
 #include "parallel.h"
 #include "projection.h"
+#include "viewport.h"
 #include "worldprojections.h"
 
 #include <filesystem>
@@ -22,68 +23,6 @@ inline namespace coordinates
 		template<class T>
 		concept Layer = requires(const T& data) {
 			{ data.paths() } -> std::same_as<const std::vector<GeographicPath>&>;
-		};
-
-		struct Bounds
-		{
-			double left, bottom, right, top;
-			void   include(Offset p)
-			{
-				left   = std::min(left, p.east);
-				right  = std::max(right, p.east);
-				bottom = std::min(bottom, p.north);
-				top    = std::max(top, p.north);
-			}
-			bool contains(Offset p) const
-			{
-				return p.east >= left && p.east <= right && p.north >= bottom && p.north <= top;
-			}
-			// Liang-Barsky clipping keeps out-of-view overlays out of the margins.
-			bool clip(Offset& a, Offset& b) const
-			{
-				double lo = 0, hi = 1;
-				auto   test = [&](double p, double q)
-				{
-					if (p == 0)
-						return q >= 0;
-					if (p < 0)
-						lo = std::max(lo, q / p);
-					else
-						hi = std::min(hi, q / p);
-					return lo <= hi;
-				};
-				double dx = b.east - a.east, dy = b.north - a.north;
-				if (!test(-dx, a.east - left) || !test(dx, right - a.east) || !test(-dy, a.north - bottom) || !test(dy, top - a.north))
-					return false;
-				b = {a.east + hi * dx, a.north + hi * dy};
-				a = {a.east + lo * dx, a.north + lo * dy};
-				return true;
-			}
-		};
-
-		/// Floating coordinates stay north-up until the raster or SVG boundary.
-		struct Page
-		{
-			double width, height, scale, x, y;
-			Page(Bounds b, double w, double h, double margin)
-			    : width(w)
-			    , height(h)
-			{
-				if (!(std::isfinite(w) && std::isfinite(h) && w > 2 * margin && h > 2 * margin))
-					throw std::invalid_argument("Invalid map size");
-				scale = std::min((w - 2 * margin) / (b.right - b.left), (h - 2 * margin) / (b.top - b.bottom));
-				x     = (w - scale * (b.right + b.left)) / 2;
-				y     = (h - scale * (b.top + b.bottom)) / 2;
-			}
-			Offset operator()(Offset p) const
-			{
-				return {x + p.east * scale, y + p.north * scale};
-			}
-			Pixel pixel(Offset p) const
-			{
-				auto [u, v] = (*this)(p);
-				return {static_cast<int>(std::lround(height - v)), static_cast<int>(std::lround(u))};
-			}
 		};
 
 		struct Stroke
@@ -105,20 +44,7 @@ inline namespace coordinates
 			}
 			void setBounds(Bounds b)
 			{
-				if (!(b.right > b.left || b.top > b.bottom))
-					throw std::invalid_argument("A single point needs explicit map bounds");
-				// Give horizontal and vertical tracks a nonzero clipping window.
-				if (b.left == b.right)
-				{
-					b.left -= (b.top - b.bottom) / 2;
-					b.right += (b.top - b.bottom) / 2;
-				}
-				if (b.bottom == b.top)
-				{
-					b.bottom -= (b.right - b.left) / 2;
-					b.top += (b.right - b.left) / 2;
-				}
-				extent = b;
+				extent = Bounds::fitted(b);
 			}
 			template<class Consumer>
 			void render(Consumer consume) const
@@ -251,7 +177,7 @@ inline namespace coordinates
 
 			[[nodiscard]] Image image(int width, int height) const
 			{
-				const Page page(bounds(), static_cast<double>(width) - 1, static_cast<double>(height) - 1, 0);
+				const Page page(bounds(), width, height);
 				Image      result(height, width);
 				overlay(result, page);
 				return result;
@@ -417,14 +343,16 @@ inline namespace coordinates
 			return m_projection;
 		}
 
+		/// Use the same fitted extent, scale and pixel centres as image().
+		[[nodiscard]] Viewport<Projection> viewport(int width, int height) const
+		{
+			return Viewport<Projection>(m_projection, bounds(), width, height);
+		}
+
 		/// Fix the view from two opposite corners in the projected plane.
 		void fit(const typename Projection::Point& a, const typename Projection::Point& b)
 		{
-			(void) m_projection.unproject(a);
-			(void) m_projection.unproject(b);
-			Bounds box{a.easting().value(), a.northing().value(), a.easting().value(), a.northing().value()};
-			box.include({b.easting().value(), b.northing().value()});
-			setBounds(box);
+			setBounds(Bounds::through(m_projection, a, b));
 		}
 		void fit(const cartography::Layer auto& area)
 		{
@@ -453,7 +381,7 @@ inline namespace coordinates
 		/// Inverse sample the terrain raster before applying the vector strokes.
 		[[nodiscard]] Image image(int width, int height, const HillshadeCanvas& terrain) const
 		{
-			const cartography::Page page(bounds(), static_cast<double>(width) - 1, static_cast<double>(height) - 1, 0);
+			const cartography::Page page(bounds(), width, height);
 			Image                   result(height, width);
 			const auto&             rgb = terrain.base().rgb();
 			const auto&             box = bounds();
@@ -474,14 +402,6 @@ inline namespace coordinates
 				const auto i = 3 * (static_cast<std::size_t>(sourceRow) * terrain.columns() + sourceCol);
 				result.plot({row, col}, {rgb[i], rgb[i + 1], rgb[i + 2]});
 			};
-			const auto easting = [&](int col)
-			{
-				return (col - page.x) / page.scale;
-			};
-			const auto northing = [&](int row)
-			{
-				return (page.height - row - page.y) / page.scale;
-			};
 
 			// On a rectangular cylindrical grid, longitude depends only on the column
 			// and latitude only on the row. Reuse the same inverse and rounding rules.
@@ -490,7 +410,7 @@ inline namespace coordinates
 				std::vector<int> columns(width, -1);
 				for (int col = 0; col < width; ++col)
 				{
-					const auto x = easting(col);
+					const auto x = page.easting(col);
 					if (x >= box.left && x <= box.right)
 						columns[col] = sample(x, 0).column;
 				}
@@ -499,7 +419,7 @@ inline namespace coordinates
 				        [&](std::size_t index)
 				        {
 					        const auto row = static_cast<int>(index);
-					        const auto y   = northing(row);
+					        const auto y   = page.northing(row);
 					        if (y < box.bottom || y > box.top)
 						        return;
 					        const int sourceRow = sample(0, y).row;
@@ -521,12 +441,12 @@ inline namespace coordinates
 				        [&](std::size_t index)
 				        {
 					        const int  row = static_cast<int>(index);
-					        const auto y   = northing(row);
+					        const auto y   = page.northing(row);
 					        if (y < box.bottom || y > box.top)
 						        return;
 					        for (int col = 0; col < width; ++col)
 					        {
-						        const auto x = easting(col);
+						        const auto x = page.easting(col);
 						        if (x < box.left || x > box.right)
 							        continue;
 						        const auto pixel = sample(x, y);

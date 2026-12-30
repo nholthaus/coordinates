@@ -100,9 +100,11 @@ target_sources(coordinates
 )
 
 # ----------------------------
-# Reusable rotation-math library headers (lib/, depends only on units)
+# Reusable rotation and map headers
 # ----------------------------
 set(LIB_HEADERS
+        "${CMAKE_SOURCE_DIR}/lib/mapprojection.h"
+        "${CMAKE_SOURCE_DIR}/lib/viewport.h"
         "${CMAKE_SOURCE_DIR}/lib/rotationDetail.h"
         "${CMAKE_SOURCE_DIR}/lib/quaternion.h"
         "${CMAKE_SOURCE_DIR}/lib/rotation.h"
