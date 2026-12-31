@@ -1,7 +1,7 @@
 # Coordinates roadmap
 
-[Coordinates 2.0.0](https://github.com/nholthaus/coordinates/tree/2.0.0) uses C++23 and units 3.6.1.
-This page distinguishes the release from subsequent changes on `main`. For the original phases and design rationale see the
+[Coordinates 2.1.0](https://github.com/nholthaus/coordinates/tree/2.1.0) uses C++23 and units 3.6.1.
+For the original phases and design rationale see the
 [archived plan](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/ROADMAP-modernization.md).
 The [changelog](../CHANGELOG.md) records changes for consumers.
 
@@ -41,7 +41,7 @@ The [release checklist](https://github.com/nholthaus/coordinates/issues/32) cove
 - [#26 Survey reconciliation](https://github.com/nholthaus/coordinates/issues/26). Tests separate base corrections, common errors, epoch changes and missing model coverage. Confirm which adjustments a receiver already applied.
 - [#32 Installation and verification](https://github.com/nholthaus/coordinates/issues/32). Check [datum references](oracle-worklist.md), individual headers and the [installed application](../test/consumer) with data options on and off.
 
-### Changes after 2.0.0
+### Coordinates 2.1.0
 
 - [#27 Internal quantities](https://github.com/nholthaus/coordinates/issues/27) share [axis definitions](ROADMAP-strong-typed-kinds.md#c-type-checks-through-conversion) and allow constant evaluation of algebraic frame conversions. The public tuple contract is unchanged.
 - [#28 Adjacent files](https://github.com/nholthaus/coordinates/issues/28) share a [continuous interpolation grid](geotiff.md#cross-a-file-boundary) when posts align without overlap.
@@ -49,6 +49,7 @@ The [release checklist](https://github.com/nholthaus/coordinates/issues/32) cove
 - [#30 USGS 3DEP](https://github.com/nholthaus/coordinates/issues/30) supports [native NAD83 and NAVD88 samples](geotiff.md#read-a-usgs-seamless-elevation-tile). The reader leaves the horizontal realization unspecified.
 - [#31 Motion validation](https://github.com/nholthaus/coordinates/issues/31) retains the supplied-model interface after a [three- and five-year comparison](motion-validation.md).
 - [#37 Contours](https://github.com/nholthaus/coordinates/pull/37) trace level lines in [sampled grids or terrain](maps.md#draw-contours-coastlines-and-tracks). Coastlines and routes are independent layers.
+- [#39 Parent builds](https://github.com/nholthaus/coordinates/pull/39) support [embedding Coordinates](../README.md#building-as-part-of-your-application) with the same target as an installed package.
 - [#33 Local velocity axes](https://github.com/nholthaus/coordinates/issues/33) and [#34 Observer identity](https://github.com/nholthaus/coordinates/issues/34) now check site axes, dates and observer poses. See the [migration examples](../README.md#migrating-local-motion-and-observer-queries-after-200).
 - [#35 Near-antipodal routes](https://github.com/nholthaus/coordinates/issues/35) uses a bracketed ellipsoidal inverse on terrestrial bodies. The [navigation limits](navigation.md#when-the-distance-model-matters) still apply.
 
