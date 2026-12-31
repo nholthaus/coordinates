@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "contours.h"
 #include "geography.h"
 #include "image.h"
 #include "parallel.h"
 #include "projection.h"
+#include "terrainResult.h"
 #include "viewport.h"
 #include "worldprojections.h"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <locale>
 #include <optional>
 #include <ranges>
@@ -368,6 +372,55 @@ inline namespace coordinates
 		void draw(const cartography::Layer auto& featuresToDraw, Color color = {})
 		{
 			features(featuresToDraw, color, false);
+		}
+
+		/// Draw elevation lines with the same projection and clipping as other layers.
+		/// locate(column, row) maps fractional sample indices to a geographic location.
+		template<class Sample>
+		void contours(const ElevationGrid<Sample>& grid, units::meters<> interval, const auto& locate, Color color = {})
+		{
+			std::vector<Stroke> batch;
+			grid.contours(interval, [&](const ContourSegment& s)
+			{
+				edge(vertex(locate(s.a.x, s.a.y)), vertex(locate(s.b.x, s.b.y)), batch, color);
+			});
+			if (!extent)
+			{
+				// Follow the border posts even on flat terrain. Joining just the corners
+				// can cut across the date line or miss a curved grid's widest point.
+				const double right = grid.width() - 1, bottom = grid.height() - 1;
+				std::vector<Stroke> border;
+				for (double y : {0., bottom})
+					path(std::views::iota(0, grid.width()) | std::views::transform([&](double x) { return locate(x, y); }), false, border, {});
+				for (double x : {0., right})
+					path(std::views::iota(0, grid.height()) | std::views::transform([&](double y) { return locate(x, y); }), false, border, {});
+				setBounds(measure(border));
+			}
+			append(std::move(batch));
+		}
+
+		/// Use the tile's native spacing and height reference. Leave voids open.
+		void contours(const AbstractTile& tile, units::meters<> interval, Color color = {})
+		{
+			const algorithmDetail::TerrainGrid posts(tile.metadata(), Angle(0));
+			const auto sample = [&](int x, int y)
+			{
+				try
+				{
+					return tile.elevation(posts.latitude(y), posts.longitude(x));
+				}
+				catch (const TerrainException& e)
+				{
+					if (e.error() != TerrainError::NoData)
+						throw;
+					return units::meters<>(std::numeric_limits<double>::quiet_NaN());
+				}
+			};
+			const auto locate = [&](double x, double y)
+			{
+				return GeographicLocation<WGS84_G1674>(posts.latitude(y), posts.longitude(x));
+			};
+			contours(ElevationGrid(posts.width, posts.height, sample), interval, locate, color);
 		}
 		template<std::ranges::input_range Track>
 		    requires requires(const Projection& p, std::ranges::range_reference_t<const Track> point) { p.project(point); }

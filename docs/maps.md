@@ -40,6 +40,61 @@ The first drawing sets the extent. Subsequent layers are clipped to it. Use `map
 
 Use `map.draw(track)` for an ordered range of geodetic points, including a coastline stored as an open polyline. Use `outline` for closed rings. Both operations stroke geometry. They preserve holes as boundaries, without filling polygons. Successive vertices follow the short longitude interval with linear latitude interpolation and adaptive subdivision. Insert intermediate vertices to specify the long way around or to describe a particular route. The renderer cuts paths at the view seam and refines visible portions at the horizon. Subdegree visible slivers between invisible samples may be missed. Set finite bounds for views with an unbounded horizon.
 
+## Draw contours, coastlines and tracks
+
+Use `<map.h>` with a loaded terrain tile. Each drawing adds a layer, so omit
+the outline or route when the elevation lines alone tell the story.
+
+```cpp
+Map map(Equirectangular{});
+map.contours(tile, 20_m, Color{118, 79, 44});
+map.outline(coastline, Color{22, 90, 153});
+map.draw(track, Color::Red);
+map.writeSvg("relief.svg");
+```
+
+As the first layer, contours fit the full grid even on flat terrain. With an
+existing map, they use its projection and bounds. The lines carry through to
+PDF and raster output. For shaded relief beneath the strokes, use
+`map.image(1600, 1200, HillshadeCanvas(&tile))`. The tile's geographic
+reference must match the map. Elevations keep their source reference. A zero
+contour can cross inland terrain, so supply a separate coastline for land
+boundaries.
+
+### Supply your own grid
+
+`<contours.h>` works independently of the map renderer and DTED. For a
+row-major array in metres, use a sample function and a height interval.
+
+```cpp
+const ElevationGrid grid(width, height, [&](int x, int y) {
+    return units::meters<>(heights[y * width + x]);
+});
+grid.contours(10_m, [&](const ContourSegment& s) {
+    // s.level is the height. Draw from (s.a.x, s.a.y) to (s.b.x, s.b.y).
+});
+```
+
+Each post is read once. `(0, 0)` is the centre of the first sample. X increases
+with column and Y with row. Supply a nonfinite height for a void. The grid skips
+cells touching a void and interpolates crossings linearly on valid edges. The
+bilinear saddle determines how four crossings connect. A sample on a
+level belongs to the high side, allowing for floating-point rounding within
+one machine epsilon times the absolute height. Output consists of segments at
+multiples of the positive interval in the grid's height reference.
+
+For geographic rendering, call `map.contours(grid, 10_m, locate)` where
+`locate(x, y)` returns the geographic location of a fractional sample index.
+For example, if `west` and `north` locate the first post and `dx` and `dy`
+are positive angular spacings on a north-up WGS84 grid, use
+
+```cpp
+const auto locate = [&](double x, double y) {
+    return GeographicLocation<WGS84_G1674>(north - y * dy, west + x * dx);
+};
+map.contours(grid, 10_m, locate);
+```
+
 ## Draw a flight over a terrain tile
 
 With a loaded `DTEDTile tile`, create the background once. Keep it alive while working with the frames. Include `<mapcanvas.h>` alongside `<coordinates.h>`.

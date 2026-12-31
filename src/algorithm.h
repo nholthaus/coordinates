@@ -679,8 +679,8 @@ inline namespace coordinates
 			{
 			}
 
-			[[nodiscard]] degrees<> latitude(int row) const { return units::max(south, north - row * dy); }
-			[[nodiscard]] degrees<> longitude(int col) const { return units::min(east, west + col * dx); }
+			[[nodiscard]] degrees<> latitude(double row) const { return units::max(south, north - row * dy); }
+			[[nodiscard]] degrees<> longitude(double col) const { return units::min(east, west + col * dx); }
 
 			const degrees<> north, south, west, east, dy, dx;
 			const int       width = samples(west, east, dx), height = samples(south, north, dy);

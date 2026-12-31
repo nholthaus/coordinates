@@ -24,6 +24,7 @@ set(PUBLIC_HEADERS
         algorithm.h
         angles.h
         axisAccessors.h
+        contours.h
         coordinate.h
         coordinate_traits.h
         coordinates.h
