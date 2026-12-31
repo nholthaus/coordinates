@@ -46,6 +46,7 @@
 #include "heights.h"
 #include "horizontalDatum.h"
 #include "ranges.h"
+#include "rotationDetail.h"
 #include "vector3.h"
 
 inline namespace coordinates
@@ -219,6 +220,57 @@ inline namespace coordinates
 	template<class Datum>
 	using ecef_horizontal_datum_t = typename ecef_horizontal_datum<Datum>::type;
 
+	// Preserve the unit types at the frame boundary. The rotation primitives select
+	// the C++23 constant-evaluation fallback or the standard library at runtime.
+	namespace frame_math
+	{
+		constexpr dimensionless<> sin(radians<> angle) noexcept
+		{
+			return rotation::detail::sinDouble(angle.raw());
+		}
+
+		constexpr dimensionless<> cos(radians<> angle) noexcept
+		{
+			return rotation::detail::cosDouble(angle.raw());
+		}
+
+		constexpr radians<> atan2(meters<> y, meters<> x) noexcept
+		{
+			return radians<>(rotation::detail::atan2Double(y.raw(), x.raw()));
+		}
+
+		template<class Quantity>
+		constexpr Quantity abs(Quantity value) noexcept
+		{
+			if consteval
+			{
+				return value.raw() < 0 ? -value : value;
+			}
+			else
+			{
+				return units::abs(value);
+			}
+		}
+
+		constexpr meters<> hypot(meters<> x, meters<> y) noexcept
+		{
+			if consteval
+			{
+				// Scale before squaring so a very short or very long range stays representable.
+				const auto a  = frame_math::abs(x);
+				const auto b  = frame_math::abs(y);
+				const auto hi = a < b ? b : a;
+				if (hi.raw() == 0) return 0_m;
+				const auto t = (a < b ? a : b) / hi;
+				return hi * sqrt(1.0 + t * t);
+			}
+			else
+			{
+				return units::hypot(x, y);
+			}
+		}
+	}
+
 	inline namespace coordinateFrames
 	{
 		/**
@@ -264,7 +316,7 @@ inline namespace coordinates
 			 * @returns		position vector in ITRF coordinates
 			 */
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& p, const FrameData& f, Args...)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& p, const FrameData& f, Args...)
 			{
 				if (f.date != 0_yr)
 				{
@@ -284,7 +336,7 @@ inline namespace coordinates
 			 * @returns		position vector in ECEF coordinates
 			 */
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& p, const FrameData& f, Args...)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& p, const FrameData& f, Args...)
 			{
 				if (f.date != 0_yr)
 				{
@@ -318,7 +370,7 @@ inline namespace coordinates
 			 * @returns		tuple of (x,y,z) ECEF values, in meters.
 			 */
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, Args...)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, Args...)
 			{
 				const auto [latitude, longitude, height] = axes::components(point);
 				const auto phi    = latitude.to<degrees<>>();
@@ -328,11 +380,11 @@ inline namespace coordinates
 				auto a  = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::a();
 				auto e2 = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::e2();
 
-				auto N_phi = a / sqrt(1.0 - e2 * pow<2>(sin(phi)));
+				auto N_phi = a / sqrt(1.0 - e2 * pow<2>(frame_math::sin(phi)));
 
-				auto x = (N_phi + h) * cos(phi) * cos(lambda);
-				auto y = (N_phi + h) * cos(phi) * sin(lambda);
-				auto z = (N_phi * (1.0 - e2) + h) * sin(phi);
+				auto x = (N_phi + h) * frame_math::cos(phi) * frame_math::cos(lambda);
+				auto y = (N_phi + h) * frame_math::cos(phi) * frame_math::sin(lambda);
+				auto z = (N_phi * (1.0 - e2) + h) * frame_math::sin(phi);
 
 				return base_tuple_type(x, y, z);
 			}
@@ -349,7 +401,7 @@ inline namespace coordinates
 			 * @returns		tuple of (lat, long, alt) values, in degrees/meters relative to the ellipsoid.
 			 */
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, Args...)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, Args...)
 			{
 				auto X(std::get<0>(point));
 				auto Y(std::get<1>(point));
@@ -365,39 +417,39 @@ inline namespace coordinates
 				{
 					if (Z.raw() == 0)
 						return {0_deg, 0_deg, -a};
-					return {Z.raw() < 0 ? -90_deg : 90_deg, 0_deg, abs(Z) - b};
+					return {Z.raw() < 0 ? -90_deg : 90_deg, 0_deg, frame_math::abs(Z) - b};
 				}
 
-				const auto p = hypot(X, Y);
+				const auto p = frame_math::hypot(X, Y);
 				if (Z.raw() == 0)
-					return {0_deg, atan2(Y, X), p - a};
+					return {0_deg, frame_math::atan2(Y, X), p - a};
 
 				const auto phi = latitude(p, Z, a, b, e2);
 
 				// Use the better-conditioned component of the normal, including near either pole.
-				const auto s = sin(phi);
-				const auto c = cos(phi);
+				const auto s = frame_math::sin(phi);
+				const auto c = frame_math::cos(phi);
 				const auto v = a / sqrt(1.0 - e2 * pow<2>(s));
-				const auto h = abs(s) > abs(c) ? Z / s - v * (1.0 - e2) : p / c - v;
-				return axes::point(angles::Latitude{phi}, angles::Longitude{atan2(Y, X)}, h);
+				const auto h = frame_math::abs(s) > frame_math::abs(c) ? Z / s - v * (1.0 - e2) : p / c - v;
+				return axes::point(angles::Latitude{phi}, angles::Longitude{frame_math::atan2(Y, X)}, h);
 			}
 
 		private:
-			[[nodiscard]] static radians<> latitude(meters<> p, meters<> Z, meters<> a, meters<> b, dimensionless<> e2)
+			[[nodiscard]] static constexpr radians<> latitude(meters<> p, meters<> Z, meters<> a, meters<> b, dimensionless<> e2)
 			{
 				// Deep inside the ellipsoid the short surface approximation can select the wrong
 				// normal. Bracket the normal in the hemisphere of Z, where the residual changes sign.
-				if (p < a * 0.5 && abs(Z) < b * 0.5)
+				if (p < a * 0.5 && frame_math::abs(Z) < b * 0.5)
 				{
 					radians<> lo = 0_deg;
 					radians<> hi = 90_deg;
 					for (int i = 0; i <= std::numeric_limits<double>::digits; ++i)
 					{
 						const auto mid = (lo + hi) * 0.5;
-						const auto s   = sin(mid);
-						const auto c   = cos(mid);
+						const auto s   = frame_math::sin(mid);
+						const auto c   = frame_math::cos(mid);
 						const auto v   = a / sqrt(1.0 - e2 * pow<2>(s));
-						if (p * s < (abs(Z) + e2 * v * s) * c)
+						if (p * s < (frame_math::abs(Z) + e2 * v * s) * c)
 							lo = mid;
 						else
 							hi = mid;
@@ -409,12 +461,12 @@ inline namespace coordinates
 				// sine and cosine as a normalized pair, avoiding a trig round trip at each step.
 				const auto normal = [&](meters<> z, meters<> r)
 				{
-					const auto d = hypot(z, r);
+					const auto d = frame_math::hypot(z, r);
 					return std::pair{Z + e2 / (1.0 - e2) * b * pow<3>(z / d), p - e2 * a * pow<3>(r / d)};
 				};
 				const auto [z0, r0] = normal(Z, p * (b / a));
 				const auto [z1, r1] = normal(z0 * (b / a), r0);
-				return atan2(z1, r1);
+				return frame_math::atan2(z1, r1);
 			}
 		};
 
@@ -470,37 +522,37 @@ inline namespace coordinates
 
 			/// A free vector changes basis without translating either endpoint.
 			/// https://en.wikipedia.org/wiki/Geographic_coordinate_conversion#From_ECEF_to_ENU
-			[[nodiscard]] static base_tuple_type rotateToECEF(const tuple_type& enu, const FrameData& f)
+			[[nodiscard]] static constexpr base_tuple_type rotateToECEF(const tuple_type& enu, const FrameData& f)
 			{
 				const auto [E, N, U] = enu;
 				const auto phi       = std::get<0>(f.origin);
 				const auto lambda    = std::get<1>(f.origin);
-				const auto radial    = U * cos(phi) - N * sin(phi);
-				return {-E * sin(lambda) + radial * cos(lambda),
-				         E * cos(lambda) + radial * sin(lambda),
-				         N * cos(phi) + U * sin(phi)};
+				const auto radial    = U * frame_math::cos(phi) - N * frame_math::sin(phi);
+				return {-E * frame_math::sin(lambda) + radial * frame_math::cos(lambda),
+				         E * frame_math::cos(lambda) + radial * frame_math::sin(lambda),
+				         N * frame_math::cos(phi) + U * frame_math::sin(phi)};
 			}
 
 			/// Inverse rotation, the transpose of the ENU-to-ECEF basis.
-			[[nodiscard]] static tuple_type rotateFromECEF(const base_tuple_type& xyz, const FrameData& f)
+			[[nodiscard]] static constexpr tuple_type rotateFromECEF(const base_tuple_type& xyz, const FrameData& f)
 			{
 				const auto [X, Y, Z] = xyz;
 				const auto phi       = std::get<0>(f.origin);
 				const auto lambda    = std::get<1>(f.origin);
-				const auto radial    = X * cos(lambda) + Y * sin(lambda);
-				return {-X * sin(lambda) + Y * cos(lambda),
-				         Z * cos(phi) - radial * sin(phi),
-				         Z * sin(phi) + radial * cos(phi)};
+				const auto radial    = X * frame_math::cos(lambda) + Y * frame_math::sin(lambda);
+				return {-X * frame_math::sin(lambda) + Y * frame_math::cos(lambda),
+				         Z * frame_math::cos(phi) - radial * frame_math::sin(phi),
+				         Z * frame_math::sin(phi) + radial * frame_math::cos(phi)};
 			}
 
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args...)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData& f, Args...)
 			{
 				return originECEF(f) + rotateToECEF(point, f);
 			}
 
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args...)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData& f, Args...)
 			{
 				const auto origin = originECEF(f);
 				// Compare stored components before a fused multiply-subtract can retain a residual.
@@ -511,7 +563,7 @@ inline namespace coordinates
 
 		private:
 			/// Only the point translation needs an ellipsoid height. Keep the stored origin in its own datum.
-			[[nodiscard]] static base_tuple_type originECEF(const FrameData& f)
+			[[nodiscard]] static constexpr base_tuple_type originECEF(const FrameData& f)
 			{
 				using Ellipsoidal = Geodetic2DFrame<ecef_horizontal_datum_t<Datum>>;
 				if constexpr (traits::is_datum<Datum>)
@@ -545,12 +597,12 @@ inline namespace coordinates
 				return convertToBaseFrame(point, data);
 			}
 
-			[[nodiscard]] static CartesianTuple rotateToECEF(const tuple_type& ned, const FrameData& f)
+			[[nodiscard]] static constexpr CartesianTuple rotateToECEF(const tuple_type& ned, const FrameData& f)
 			{
 				return ENUFrame<HorizontalDatum>::rotateToECEF(convertToBaseFrame(ned, f), f);
 			}
 
-			[[nodiscard]] static tuple_type rotateFromECEF(const CartesianTuple& xyz, const FrameData& f)
+			[[nodiscard]] static constexpr tuple_type rotateFromECEF(const CartesianTuple& xyz, const FrameData& f)
 			{
 				return convertFromBaseFrame(ENUFrame<HorizontalDatum>::rotateFromECEF(xyz, f), f);
 			}
@@ -571,7 +623,7 @@ inline namespace coordinates
 
 			/// Express a look angle and range in the observer's north, east and down axes.
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, const FrameData&, Args...)
 			{
 				// source: http://gis.stackexchange.com/questions/58923/calculate-view-angle/
 
@@ -581,28 +633,28 @@ inline namespace coordinates
 				const auto range     = distance.to<meters<>>();
 
 				// find the local NED cartesian coordinates
-				auto n = range * cos(azimuth) * sin(elevation);
-				auto e = range * sin(azimuth) * sin(elevation);
-				auto d = range * cos(elevation);
+				auto n = range * frame_math::cos(azimuth) * frame_math::sin(elevation);
+				auto e = range * frame_math::sin(azimuth) * frame_math::sin(elevation);
+				auto d = range * frame_math::cos(elevation);
 
 				return base_tuple_type(n, e, d);
 			}
 
 			/// Azimuth runs clockwise from north. A vertical sightline has zero azimuth by convention.
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, const FrameData&, Args...)
 			{
 				const auto [north, east, down] = point;
-				const auto horizontal = hypot(north, east);
-				const auto range      = hypot(horizontal, down);
+				const auto horizontal = frame_math::hypot(north, east);
+				const auto range      = frame_math::hypot(horizontal, down);
 				if (range == 0_m)
 					return {};
 
-				degrees<> azimuth = horizontal == 0_m ? 0_deg : degrees<>(atan2(east, north));
+				degrees<> azimuth = horizontal == 0_m ? 0_deg : degrees<>(frame_math::atan2(east, north));
 				if (azimuth < 0_deg)
 					azimuth += 360_deg;
 				// Retain small horizontal offsets even when down / range rounds to +/-1.
-				return axes::point(azimuth, angles::Elevation{atan2(-down, horizontal)}, range);
+				return axes::point(azimuth, angles::Elevation{frame_math::atan2(-down, horizontal)}, range);
 			}
 		};
 	}    // namespace coordinateFrames

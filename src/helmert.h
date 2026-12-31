@@ -385,7 +385,7 @@ inline namespace coordinates
 	template<class Coefficients, class LengthUnits>
 	    requires(coordinates::traits::Helmert7Coefficients<Coefficients> && !coordinates::traits::Helmert14Coefficients<Coefficients> &&
 	             units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple positionVectorTransform(const LengthUnits& x, const LengthUnits& y, const LengthUnits& z)
+	constexpr CartesianTuple positionVectorTransform(const LengthUnits& x, const LengthUnits& y, const LengthUnits& z)
 	{
 		// Helmert 7-parameter implementation
 		meters        H_tx = Coefficients::tx();
@@ -414,10 +414,10 @@ inline namespace coordinates
 
 	template<class Coefficients, class LengthUnits>
 	    requires(coordinates::traits::Helmert14Coefficients<Coefficients> && units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple positionVectorTransform(const LengthUnits& x,
-	                                                                 const LengthUnits& y,
-	                                                                 const LengthUnits& z,
-	                                                                 const years<>&     dateOfMeasurement = Coefficients::epoch())
+	constexpr CartesianTuple positionVectorTransform(const LengthUnits& x,
+	                                                 const LengthUnits& y,
+	                                                 const LengthUnits& z,
+	                                                 const years<>&     dateOfMeasurement = Coefficients::epoch())
 	{
 		// Helmert 14-parameter implementation
 		meters        H_tx = (Coefficients::tx() + (Coefficients::dtx() * (dateOfMeasurement - Coefficients::epoch())));
@@ -447,39 +447,39 @@ inline namespace coordinates
 	template<class Coefficients, class Vector, class LengthUnits = std::tuple_element_t<0, Vector>>
 	    requires(coordinates::traits::Helmert7Coefficients<Coefficients> && !coordinates::traits::Helmert14Coefficients<Coefficients> &&
 	             units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple positionVectorTransform(const Vector& input)
+	constexpr CartesianTuple positionVectorTransform(const Vector& input)
 	{ return positionVectorTransform<Coefficients, LengthUnits>(std::get<0>(input), std::get<1>(input), std::get<2>(input)); }
 
 	template<class Coefficients, class LengthUnits>
 	    requires(coordinates::traits::Helmert7Coefficients<Coefficients> && !coordinates::traits::Helmert14Coefficients<Coefficients> &&
 	             units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple inversePositionVectorTransform(const LengthUnits& x, const LengthUnits& y, const LengthUnits& z)
+	constexpr CartesianTuple inversePositionVectorTransform(const LengthUnits& x, const LengthUnits& y, const LengthUnits& z)
 	{ return positionVectorTransform<inverse_coefficients<Coefficients>, LengthUnits>(x, y, z); }
 
 	template<class Coefficients, class Vector, class LengthUnits = std::tuple_element_t<0, Vector>>
 	    requires(coordinates::traits::Helmert7Coefficients<Coefficients> && !coordinates::traits::Helmert14Coefficients<Coefficients> &&
 	             units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple inversePositionVectorTransform(const Vector& input)
+	constexpr CartesianTuple inversePositionVectorTransform(const Vector& input)
 	{ return positionVectorTransform<inverse_coefficients<Coefficients>, LengthUnits>(std::get<0>(input), std::get<1>(input), std::get<2>(input)); }
 
 	template<class Coefficients, class Vector, class LengthUnits = std::tuple_element_t<0, Vector>>
 	    requires(coordinates::traits::Helmert14Coefficients<Coefficients> && units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple positionVectorTransform(const Vector&   input,
-	                                                                 const years<>& dateOfMeasurement = Coefficients::epoch())
+	constexpr CartesianTuple positionVectorTransform(const Vector&   input,
+	                                                 const years<>& dateOfMeasurement = Coefficients::epoch())
 	{ return positionVectorTransform<Coefficients, LengthUnits>(std::get<0>(input), std::get<1>(input), std::get<2>(input), dateOfMeasurement); }
 
 	template<class Coefficients, class LengthUnits>
 	    requires(coordinates::traits::Helmert14Coefficients<Coefficients> && units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple inversePositionVectorTransform(const LengthUnits& x,
-	                                                                        const LengthUnits& y,
-	                                                                        const LengthUnits& z,
-	                                                                        const years<>&     dateOfMeasurement = Coefficients::epoch())
+	constexpr CartesianTuple inversePositionVectorTransform(const LengthUnits& x,
+	                                                        const LengthUnits& y,
+	                                                        const LengthUnits& z,
+	                                                        const years<>&     dateOfMeasurement = Coefficients::epoch())
 	{ return positionVectorTransform<inverse_coefficients<Coefficients>, LengthUnits>(x, y, z, dateOfMeasurement); }
 
 	template<class Coefficients, class Vector, class LengthUnits = std::tuple_element_t<0, Vector>>
 	    requires(coordinates::traits::Helmert14Coefficients<Coefficients> && units::traits::is_length_unit_v<LengthUnits>)
-	CartesianTuple inversePositionVectorTransform(const Vector&   input,
-	                                                                        const years<>& dateOfMeasurement = Coefficients::epoch())
+	constexpr CartesianTuple inversePositionVectorTransform(const Vector&   input,
+	                                                        const years<>& dateOfMeasurement = Coefficients::epoch())
 	{
 		return positionVectorTransform<inverse_coefficients<Coefficients>, LengthUnits>(std::get<0>(input),
 		                                                                                std::get<1>(input),

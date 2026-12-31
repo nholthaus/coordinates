@@ -325,12 +325,13 @@ inline namespace coordinates
 			convert(point, *this);
 		}
 
-		/// ECEF displacements have global axes. For every other frame, check the basis
-		/// and date before interpreting the components, including those of a rigid mount.
+		/// Fixed mounts share their parent's displacement rules. ECEF axes are global.
+		/// Local components require a matching basis and date.
 		template<class V>
 		[[nodiscard]] constexpr auto displacementComponents(const V& v) const
 		{
-			if constexpr (!std::same_as<Frame, coordinateFrames::ECEFFrame<datum_type>>)
+			using Parent = typename traits::detail::unmounted<Frame>::type;
+			if constexpr (!std::same_as<Parent, coordinateFrames::ECEFFrame<datum_type>>)
 				requireSameFrameData(m_frameData, v.frameData(), "Coordinate and displacement frames differ");
 			// The legacy ECEF tuple converts to metres. Its axis accessors retain the stored unit.
 			if constexpr (requires { v.x(); v.y(); v.z(); })

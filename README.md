@@ -10,7 +10,7 @@ Reference frames form a graph, and a single generic `convert<From, To>` transfor
 
 Coordinates builds on the `units` library to enforce dimensional correctness and integrates geodesy concepts—ellipsoids, horizontal and vertical datums, geoids, and terrain—as first-class abstractions rather than hidden global assumptions.
 
-Optional Digital Terrain Elevation Data (DTED) support enables terrain-aware elevation queries and line-of-sight (LOS) analysis, including Earth curvature and terrain masking, without imposing additional dependencies on users who do not require these capabilities.
+Read [terrain elevations](#terrain-and-coverage) from Digital Terrain Elevation Data (DTED), GeoTIFF grids or your own source. [Line of sight](#visibility) accounts for Earth curvature and reports missing terrain at sampled locations.
 
 [Map projections and geographic files](docs/maps.md) covers [terrain contours](docs/maps.md#draw-contours-coastlines-and-tracks), coastlines, tracks and printable vector maps. [Drawing a globe](docs/globe.md) shows how to place geographic layers on a rotating ellipsoid and replay a timed path.
 
@@ -58,7 +58,7 @@ needs to find `units` and any enabled dependencies, such as GDAL, on your packag
 ### Example: Dependency Resolution
 
 ```cmake
-find_package(coordinates 2.1 CONFIG REQUIRED)
+find_package(coordinates 2.2 CONFIG REQUIRED)
 
 target_link_libraries(my_target
     PRIVATE coordinates::coordinates
@@ -97,7 +97,7 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-DTED and geoid support are on by default. GeoTIFF and geographic file readers are optional.
+DTED, line of sight and geoid support are on by default. GeoTIFF and geographic file readers are optional.
 
 ---
 
@@ -110,7 +110,9 @@ The library provides feature toggles to minimize compile time, binary size, and 
 | `COORDINATES_BUILD_TESTS` | Build the test suite |
 | `COORDINATES_BUILD_EXAMPLES` | Build example programs |
 | `COORDINATES_ENABLE_DTED` | Enable DTED terrain support |
+| `COORDINATES_ENABLE_LOS` | Enable [line of sight and viewsheds](#visibility) (defaults to the DTED setting) |
 | `COORDINATES_ENABLE_GEOTIFF` | Read [local elevation grids](docs/geotiff.md) with GDAL 3.6 or newer (off by default) |
+| `COORDINATES_ENABLE_GEOGRAPHY` | Read [GeoJSON, KML and GPX files](docs/maps.md#reading-files) (off by default) |
 | `COORDINATES_ENABLE_GEOIDS` | Enable geoid models |
 | `COORDINATES_ENABLE_EGM96` | Enable EGM96 geoid |
 | `COORDINATES_ENABLE_GEOID12A` | Enable GEOID12A |
@@ -149,7 +151,7 @@ the package search path too.
 ### Example: Typical Integration
 
 ```cmake
-find_package(coordinates 2.1 CONFIG REQUIRED)
+find_package(coordinates 2.2 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE coordinates::coordinates)
@@ -268,7 +270,8 @@ These frames are based on the WGS84 ellipsoid. *Many* additional datums are avai
 - `PositionENU<Datum>` — local East-North-Up tangent frame
 - `PositionNED<Datum>` — local North-East-Down tangent frame
 - `PositionAER<Datum>` — azimuth, elevation, range
-- 
+- `PositionXYZ<Mount>` — Cartesian position in a fixed [body frame](#body-relative-positions)
+
 Each type encodes both representation and reference frame.
 
 ### Example: Creating Geodetic Points
@@ -310,7 +313,7 @@ given representation are exposed.
 ## Common Operations Across Point Types
 
 The following operations are implemented consistently across the primary point types
-(`PositionGeodetic`, `PositionECEF`, `PositionENU`, `PositionNED`, `PositionAER`).
+(`PositionGeodetic`, `PositionECEF`, `PositionENU`, `PositionNED`, `PositionAER`, `PositionXYZ`).
 
 ### Null State
 
@@ -548,6 +551,28 @@ It must be explicitly created with observer context.
 ---
 
 ## Body-relative positions
+
+Use `PositionXYZ` for a point on a fixed mount. Give it the mount's frame and
+the point's offset along its X, Y and Z axes. This wingtip sits three metres
+east of the local origin. Its X axis points north.
+
+```cpp
+using Wingtip = BodyFrame<NED::reference_frame, Offset<0_m, 3_m, 0_m>>;
+constexpr PositionXYZ<Wingtip> tip{3_ft, 0_ft, 0_ft};
+constexpr NED local = tip;
+static_assert(local.north() == 3_ft && local.east() == 3_m);
+
+// Supply the local origin and observation date to place it on Earth.
+constexpr LLA site(42_deg, -71_deg, 6000_m, 2024.5_yr);
+constexpr PositionXYZ<Wingtip, feet> probe{3_ft, 0_ft, 0_ft, site, site.date()};
+constexpr ECEF location = probe;
+static_assert(probe.x() == 3_ft && location.date() == site.date());
+```
+
+Use `x()`, `y()`, `z()` and the corresponding setters. A mount on ECEF needs
+no local origin. When upgrading, rebuild any code that exchanges raw
+`Coordinate` objects on local mounts. They now remember whether an origin
+was supplied, including an explicit origin at zero.
 
 A fixed mount, a changing pose and a reading relative to another vehicle carry different information.
 
@@ -1158,7 +1183,7 @@ the rotation library:
 ### Nested body frames — a camera on a wingtip
 
 ```cpp
-#include <bodyFrame.h>
+#include <coordinates.h>
 
 using namespace coordinates;
 using namespace coordinates::coordinateFrames;
@@ -1175,12 +1200,20 @@ using Wingtip   = BodyFrame<PlaneBody, Offset<0.5_m, 3.2_m, -0.1_m>>;
 using CameraAft = BodyFrame<Wingtip,   Attitude<180.0_deg, 0.0_deg, 0.0_deg>>;
 
 // A point 10 m in front of the camera, expressed all the way down to local NED.
-const CartesianTuple pCam(10.0_m, 0.0_m, 0.0_m);
-const CartesianTuple pNed = convert<CameraAft, LocalNED>(pCam, FrameData{}, FrameData{});
+constexpr PositionXYZ<CameraAft> pCam(10_m, 0_m, 0_m);
+constexpr NED pNed = pCam;
 ```
 
-The `convert` call composes each leg's rotate-and-translate (camera → wingtip → plane body → NED) purely from
-the frame types.
+The destination type selects the path through the wingtip and aircraft body to NED.
+
+### Constant evaluation
+
+With constant inputs, `constexpr` can carry a position through fixed mounts,
+look angles, NED, ENU, ellipsoidal latitude and longitude, ECEF and dated
+Helmert transformations. A measured origin or a geoid grid lookup needs runtime
+data. Keep the known part in a `constexpr` variable and use it in the remaining
+conversion. Runtime trigonometry uses the standard library. The C++23
+compile-time implementation can differ in the last digits.
 
 ### Runtime pose composition
 
@@ -1349,17 +1382,8 @@ representations before calling the function.
 
 ## Line-of-Sight Helpers
 
-> **Status: not yet working.** Line-of-sight (LOS) is a work in progress. It is gated behind an off-by-default
-> build option and is not part of the supported API yet. The description below is the intended design.
-
-Higher-level algorithms, such as line-of-sight (LOS), build on the same conversion and distance
-infrastructure.
-
-These algorithms typically:
-
-- Construct observer-relative rays
-- Account for Earth curvature
-- Optionally incorporate terrain data
+Use [visibility queries](#visibility) to check a sightline or find where a ray hits terrain.
+To use a different terrain source with DTED disabled, set `-DCOORDINATES_ENABLE_LOS=ON`.
 
 ---
 
@@ -1567,32 +1591,45 @@ has an unspecified surface, so confirm what its elevations represent.
 
 ## Visibility
 
-With line of sight enabled, supply an orthometric terrain source. Use
+Supply an orthometric terrain source in the observer's horizontal frame. Use
 `PositionGeodetic<WGS84_G1674_MSL>` for heights measured from EGM96.
 If you previously placed a mean sea level height in `LLA`, change the point
 type to match the measurement. `LLA` always means ellipsoidal height.
 The query converts ellipsoidal heights to the terrain reference, including
 the origin of an ECEF ray. The hit position uses the observer's datum.
-`rayHeight` and `ground` use the terrain reference.
+`rayHeight` and `ground` use the terrain reference. The local EGM2008 grid
+passed to `terrain.elevation` applies only to that query. `LineOfSight`
+cannot use it to convert Copernicus heights.
 
 Matching heights need no geoid table for ground clearance or flat paths.
 Ellipsoid checks and ECEF rays also require the model when working in
 mean sea level coordinates. A missing correction gives
 `TerrainError::ConversionUnavailable` or a `TerrainException` on throwing calls.
 
+This example uses the default build and the DTED tile in `test/resources`.
+Run it from the repository root.
+
 ```cpp
-const PositionGeodetic<WGS84_G1674_MSL> observer(-12.98_deg, 141.98_deg, 100_m);
-const LineOfSight los(observer, terrain);
-const auto result = los.tryTerrainIntersection(90_deg, -10_deg, 500_m);
-if (!result)
+#include <coordinates.h>
+#include <iostream>
+
+int main()
 {
-    // result.error() explains why the search could not finish.
+    using namespace units::literals;
+    const Terrain terrain{DTEDTiles{"test/resources"}};
+    const PositionGeodetic<WGS84_G1674_MSL> observer(-12.98_deg, 141.98_deg, 100_m);
+    const LineOfSight los(observer, terrain);
+    const auto result = los.tryTerrainIntersection(90_deg, -10_deg, 500_m);
+    if (!result)
+    {
+        std::cerr << TerrainException(result.error()).what() << '\n';
+        return 1;
+    }
+    if (*result)
+        std::cout << (**result).range.value() << " m along the surface\n";
+    else
+        std::cout << "No hit in the sampled interval\n";
 }
-else if (*result)
-{
-    const auto range = (**result).range;
-}
-// Otherwise the search finished with no hit in the sampled interval.
 ```
 
 `tryLineOfSightTerrain(target)` also returns a checked result. Test that it

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(coordinates
-		VERSION 2.1.0
+		VERSION 2.2.0
 		LANGUAGES CXX
 )
 
@@ -75,8 +75,7 @@ option(COORDINATES_ENABLE_DTED     "Enable DTED/topography support"     ON)
 option(COORDINATES_ENABLE_GEOTIFF  "Read local GeoTIFF elevation grids with GDAL" OFF)
 option(COORDINATES_ENABLE_GEOIDS   "Enable geoid/LUT support"           ON)
 
-# Terrain line-of-sight and viewshed utilities. The terrain flavors are backed by the topography model,
-# so LOS is only meaningful with DTED; default it to whatever DTED is.
+# Default line of sight to the DTED setting. Other terrain sources can use LOS independently.
 option(COORDINATES_ENABLE_LOS      "Enable line-of-sight/viewshed utilities" ${COORDINATES_ENABLE_DTED})
 
 # If you want finer grain knobs, split these:

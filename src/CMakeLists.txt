@@ -82,6 +82,7 @@ set(PUBLIC_HEADERS
         positionENU.h
         positionGeodetic.h
         positionNED.h
+        positionXYZ.h
         ranges.h
         fieldOfView.h
         tileException.h

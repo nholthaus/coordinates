@@ -1,6 +1,6 @@
 # Coordinates roadmap
 
-[Coordinates 2.1.0](https://github.com/nholthaus/coordinates/tree/2.1.0) uses C++23 and units 3.6.1.
+[Coordinates 2.2.0](https://github.com/nholthaus/coordinates/tree/2.2.0) uses C++23 and units 3.6.1.
 For the original phases and design rationale see the
 [archived plan](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/ROADMAP-modernization.md).
 The [changelog](../CHANGELOG.md) records changes for consumers.
@@ -40,6 +40,11 @@ The [release checklist](https://github.com/nholthaus/coordinates/issues/32) cove
 - [#25 Visibility](https://github.com/nholthaus/coordinates/issues/25). Viewshed sampling follows the shaded grid even on rectangular tiles. Tests cover serial and parallel cache eviction. Sampling can miss narrow features. Keep a borrowed tile valid while reading its grid and shade.
 - [#26 Survey reconciliation](https://github.com/nholthaus/coordinates/issues/26). Tests separate base corrections, common errors, epoch changes and missing model coverage. Confirm which adjustments a receiver already applied.
 - [#32 Installation and verification](https://github.com/nholthaus/coordinates/issues/32). Check [datum references](oracle-worklist.md), individual headers and the [installed application](../test/consumer) with data options on and off.
+
+### Coordinates 2.2.0
+
+- The original phase 3 [body position](../README.md#body-relative-positions) uses `PositionXYZ<Mount>` and the same coordinate implementation as the other frames. [Tests](../test/bodyFrameTest.h) check units, nested mounts, explicit origins and dates.
+- The original phase 5 [compile-time conversions](../README.md#constant-evaluation) cover angular, Cartesian and dated datum changes. [Conversion checks](../test/coordinateTest.h) require a constant mounted-to-Earth chain and a constant prefix before a runtime geoid lookup. [Helmert checks](../test/helmertTest.h) cover both directions with published examples.
 
 ### Coordinates 2.1.0
 

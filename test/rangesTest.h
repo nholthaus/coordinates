@@ -95,15 +95,15 @@ namespace
 		EXPECT_UNITS_GT(boston.distanceTo(nyc), 0.0_m);
 	}
 
-	// The AER origin altitude is a height, decoupled from the slant-range unit: the two template
-	// parameters can be set independently. Default AER keeps both as meters.
 	TEST_F(RangesTest, originAltitudeDecoupledFromRange)
 	{
-		// Range in kilometers, origin altitude given in feet (converted into the geodetic origin).
-		PositionAER<datums::WGS84_G1674, degrees, kilometers> aer(
+		// The range unit applies only to the look vector. The origin stores its height in metres.
+		const PositionAER<datums::WGS84_G1674, degrees, kilometers> aer(
 		        10.0_deg, 20.0_deg, 5.0_km, 40.0_deg, -75.0_deg, 100.0_ft);
 		static_assert(std::is_same_v<decltype(aer.range()), ranges::Euclidean>);
+		static_assert(std::is_same_v<decltype(aer.origin().altitude()), heights::Ellipsoidal>);
 		EXPECT_UNITS_EQ(5.0_km, aer.range());
+		EXPECT_UNITS_NEAR(30.48_m, aer.origin().altitude(), 1e-12_m);
 	}
 }
 

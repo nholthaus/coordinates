@@ -20,6 +20,15 @@ int main()
     if (crossings != 1)
         return 1;
 
+    // Preserve the side of the date line and the meridian near the north pole.
+    constexpr ECEF west = LLA(0_deg, -180_deg, 0_m);
+    constexpr LLA meridian = west;
+    static_assert(west.y() < 0_m && meridian.longitude() < angles::Longitude{-179.999999_deg});
+    constexpr ECEF polar = LLA(90_deg, -45_deg, 0_m);
+    static_assert(polar.x() > 0_m && polar.y() < 0_m);
+    constexpr LLA south = ECEF(0_m, 0_m, -6370000_m);
+    static_assert(south.latitude() == angles::Latitude{-90_deg} && south.longitude() == angles::Longitude{0_deg});
+
     const LLA site(42_deg, -71_deg, 23_m, 2024.5_yr);
     const ECEF ecef = site;
     if (ecef.date() != site.date())

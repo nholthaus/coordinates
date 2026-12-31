@@ -170,6 +170,13 @@ inline namespace coordinates
 			}
 		};
 	}    // namespace coordinateFrames
+
+	inline namespace traits
+	{
+		/// A fixed mount shares its parent's geodetic anchor, including through nested mounts.
+		template<class Parent, class Transform>
+		inline constexpr bool is_local_frame<BodyFrame<Parent, Transform>> = is_local_frame<Parent>;
+	}
 }    // namespace coordinates
 
 #endif    // bodyFrame_h
