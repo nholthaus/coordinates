@@ -8,6 +8,31 @@ with a compatibility exception for the observer changes in 2.1.0.
 
 ## [Unreleased]
 
+## [2.2.0]
+
+### Added
+
+- `PositionXYZ<Mount>` places a point on a fixed Cartesian body frame.
+  Use `x()`, `y()`, `z()` and ordinary position conversions, including through nested mounts.
+- Constant expressions now support look angles, local axes, ellipsoidal
+  positions, ECEF and seven- and fourteen-parameter Helmert transformations.
+  Inputs from an external geoid grid still require runtime evaluation.
+
+### Changed
+
+- Rebuild programs that exchange `Coordinate<BodyFrame<...>, ...>` across
+  binary boundaries. Mounts over local frames now track an explicit origin
+  and retain the destination's anchor on assignment. A zero origin is valid.
+- Compile-time trigonometry now reduces angles about the nearest quadrant
+  to preserve the meridian at the poles and the sign at the date line.
+
+### Fixed
+
+- Arithmetic on a local point keeps an unspecified origin distinct from
+  an explicit anchor at zero. Subsequent assignment can inherit the site.
+- A displacement on a fixed ECEF mount uses global axes even if the
+  point has an observation date. Local mounts still check the site and date.
+
 ## [2.1.0]
 
 **Upgrading from 2.0.0** requires a rebuild. Code that names the old
@@ -225,9 +250,9 @@ and the [installed consumer](test/consumer/main.cpp).
   `distance()`/`magnitude()` → `ranges::Euclidean`, and `distanceTo()` → `ranges::Geodesic`.
   Source-compatible for arithmetic and comparison against plain units; code that stored a result in an
   explicit `degrees<>`/`meters<>` should unwrap with `.to<...>()`.
-- `PositionAER` gained a fourth template parameter for the origin's altitude unit, decoupling it from the
-  slant-range unit (they were previously forced to share one `RangeUnits` parameter -- a range is not a
-  height). Defaults leave the `AER` alias unchanged.
+- `PositionAER<Datum, AzElUnits, RangeUnits>` accepts the origin altitude independently of the
+  slant-range unit. For example, a position with range in kilometres can take a site height of
+  `100_ft`. The geodetic origin stores that height as 30.48 metres.
 - `PositionGeodetic::altitude()` now returns the tagged height kind the datum measures
   (`heights::Ellipsoidal` for an ellipsoid-referenced datum, `heights::Orthometric` for a
   geoid-referenced one) instead of a bare `meters<>`. Source-compatible for arithmetic and comparison
@@ -305,7 +330,8 @@ and the [installed consumer](test/consumer/main.cpp).
 
 - Initial tagged release.
 
-[Unreleased]: https://github.com/nholthaus/coordinates/compare/2.1.0...HEAD
+[Unreleased]: https://github.com/nholthaus/coordinates/compare/2.2.0...HEAD
+[2.2.0]: https://github.com/nholthaus/coordinates/compare/2.1.0...2.2.0
 [2.1.0]: https://github.com/nholthaus/coordinates/compare/2.0.0...2.1.0
 [2.0.0]: https://github.com/nholthaus/coordinates/compare/1.1.0...2.0.0
 [1.1.0]: https://github.com/nholthaus/coordinates/compare/1.0.0...1.1.0

@@ -54,6 +54,7 @@
 #include "datum.h"
 #include "frameOfReference.h"
 #include "pose.h"
+#include "positionXYZ.h"
 
 using namespace coordinates;
 using namespace coordinates::coordinateFrames;
@@ -117,6 +118,9 @@ namespace
 	using PlaneBody = BodyFrame<LocalNED, Attitude<90.0_deg, 0.0_deg, 0.0_deg>>;
 	using Wingtip   = BodyFrame<PlaneBody, Offset<0.5_m, 3.2_m, -0.1_m>>;
 	using CameraAft = BodyFrame<Wingtip, Attitude<180.0_deg, 0.0_deg, 0.0_deg>>;
+
+	template<class Frame, template<class> class Unit = meters>
+	concept HasBodyPosition = requires { typename PositionXYZ<Frame, Unit>; };
 
 	/// A full 6-DOF transform used throughout the round-trip tests.
 	using SixDof = BodyTransform<1.5_m, -2.5_m, 4.0_m, 30.0_deg, -15.0_deg, 20.0_deg>;
@@ -319,6 +323,106 @@ TEST(BodyFrameGraph, BaseTupleTypeIsParentTuple)
 //======================================================
 //	BodyFrame - NESTED (camera-on-wingtip) CONVERSIONS
 //======================================================
+
+TEST(BodyFrameNested, BodyPositionsShareTheCoordinateGraph)
+{
+	static_assert(HasBodyPosition<Wingtip> && !HasBodyPosition<Wingtip, degrees>);
+	static_assert(!HasBodyPosition<LocalNED>);
+	static_assert(!HasBodyPosition<BodyFrame<LLA::reference_frame, Offset<1_m, 0_m, 0_m>>>);
+	static_assert(!HasBodyPosition<BodyFrame<ECIFrame<WgsDatum>, Offset<1_m, 0_m, 0_m>>>);
+
+	constexpr PositionXYZ<Wingtip> tip{3_ft, 0_ft, 0_ft};
+	constexpr PositionXYZ<CameraAft> camera = tip;
+	constexpr NED local = tip;
+	static_assert(!tip.hasOrigin() && !camera.hasOrigin() && !local.hasOrigin());
+	static_assert(bfApprox(tip.x().raw(), 0.9144, 1e-12));
+	static_assert(bfApprox(camera.x().raw(), -0.9144, 1e-12));
+	static_assert(bfApprox(local.north().raw(), -3.2, 1e-12));
+	static_assert(bfApprox(local.east().raw(), 1.4144, 1e-12));
+	static_assert(bfApprox(local.down().raw(), -0.1, 1e-12));
+
+	using Fixed = BodyFrame<ECEF::reference_frame, Offset<1_m, 2_m, 3_m>>;
+	static_assert(!coordinates::traits::is_local_frame<Fixed>);
+	constexpr ECEF earth = PositionXYZ<Fixed>{3_m, 4_m, 5_m};
+	static_assert(earth.x() == 4_m && earth.y() == 6_m && earth.z() == 8_m);
+}
+
+TEST(BodyFrameNested, GlobalMountDisplacementsUseTheFixedAxes)
+{
+	using Fixed = BodyFrame<ECEF::reference_frame, Offset<1_m, 2_m, 3_m>>;
+	PositionXYZ<Fixed, feet> p{3_ft, 4_ft, 5_ft, 2024_yr};
+	const Vector<Fixed> step{0.3048_m, 0_m, 0_m};
+	p += step;
+	EXPECT_EQ(p.x(), 4_ft);
+	EXPECT_EQ(p.date(), 2024_yr);
+	p -= step;
+	EXPECT_EQ(p.x(), 3_ft);
+}
+
+TEST(BodyFrameNested, ArithmeticPreservesWhetherTheOriginWasSupplied)
+{
+	const PositionXYZ<Wingtip> p{3_ft, 0_ft, 0_ft};
+	const LLA site(42_deg, -71_deg, 20_m);
+	const PositionXYZ<Wingtip> placed{6_m, -8_m, 10_m, site, 2024_yr};
+	for (const auto& scaled : {placed * 2, 2 * placed, placed + placed, placed / 0.5})
+	{
+		EXPECT_EQ(scaled.x(), 12_m);
+		EXPECT_EQ(scaled.y(), -16_m);
+		EXPECT_EQ(scaled.z(), 20_m);
+		EXPECT_EQ(scaled.frameData(), placed.frameData());
+		EXPECT_TRUE(scaled.hasOrigin());
+	}
+	EXPECT_EQ((-placed).x(), -6_m);
+	EXPECT_EQ((placed - 2 * placed).x(), -6_m);
+	for (auto q : {-p, p + p, p - p, p * 2, 2 * p, p / 2})
+	{
+		EXPECT_FALSE(q.hasOrigin());
+		q = placed;
+		EXPECT_EQ(q.origin().point(), site.point());
+		EXPECT_EQ(q.x(), placed.x());
+	}
+
+	const PositionXYZ<Wingtip> zero{LLA(0_deg, 0_deg, 0_m)};
+	EXPECT_TRUE((-zero).hasOrigin());
+	EXPECT_FALSE((-ENU(1_m, 2_m, 3_m)).hasOrigin());
+	EXPECT_FALSE((NED(1_m, 2_m, 3_m) * 2).hasOrigin());
+	EXPECT_THROW((void)(placed + Vector<Wingtip>{1_m, 0_m, 0_m}), std::logic_error);
+}
+
+TEST(BodyFrameNested, BodyPositionsCarryTheirLocalOriginAndObservationDate)
+{
+	const LLA site(0_deg, 90_deg, 20_m, 2024_yr);
+	const PositionXYZ<Wingtip> tip{3_ft, 0_ft, 0_ft, site, site.date()};
+	const NED local = tip;
+	EXPECT_TRUE(tip.hasOrigin());
+	EXPECT_EQ(site.point(), local.origin().point());
+	EXPECT_EQ(site.date(), local.date());
+
+	// At 90 E the local east, north and up axes point along -X, +Z and +Y respectively.
+	const ECEF earth = tip;
+	bfExpectVecNear(earth.point(), -1.4144, 6378157.1, -3.2, 1e-8);
+	const LLA geodetic = tip;
+	PositionXYZ<Wingtip, feet> back{geodetic, site, site.date()};
+	static_assert(std::same_as<decltype(back.x()), feet<>>);
+	EXPECT_NEAR(back.x().raw(), 3.0, 1e-7);
+	EXPECT_NEAR(back.y().raw(), 0.0, 1e-7);
+	EXPECT_NEAR(back.z().raw(), 0.0, 1e-7);
+	back.setX(1_ft);
+	back.setY(2_ft);
+	back.setZ(3_ft);
+	const Vector<Wingtip> step{1_ft, 2_ft, 3_ft, site, site.date()};
+	const auto moved = back + step;
+	EXPECT_EQ(moved.x(), back.x() + step.x());
+	EXPECT_EQ(moved.y(), back.y() + step.y());
+	EXPECT_EQ(moved.z(), back.z() + step.z());
+
+	// An explicit zero is a different anchor. Assignment must preserve it and the physical point.
+	PositionXYZ<Wingtip> other{LLA(0_deg, 0_deg, 0_m)};
+	other = tip;
+	EXPECT_EQ(other.origin().point(), LLA(0_deg, 0_deg, 0_m).point());
+	EXPECT_EQ(other.date(), site.date());
+	bfExpectTupleNear(ECEF(other).point(), earth.point(), 1e-8);
+}
 
 TEST(BodyFrameNested, TwoLevelCameraThroughWingtipToPlaneBody)
 {

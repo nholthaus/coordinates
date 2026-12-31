@@ -60,6 +60,7 @@
 #include <positionENU.h>
 #include <positionGeodetic.h>
 #include <positionNED.h>
+#include <positionXYZ.h>
 
 #include <vector.h>
 #include <vectorECEF.h>
@@ -79,7 +80,6 @@
 #include <dted.h>
 #endif
 
-#include <bodyFrame.h>
 #include <pose.h>
 
 #include <ray.h>

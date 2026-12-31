@@ -184,18 +184,28 @@ inline namespace coordinates
 			{ return detail::call_predictMotion(base::self(), from, to, model); }
 		};
 
-		//	ECEF: x / y / z (raw lengths).
+		//	ECEF and rigid mounts share Cartesian axes. Only ECEF supplies a site.
 		//------------------------------------------------------------------------------------------------------
-		template<class HorizontalDatum, class Derived, class Tuple>
-		struct AxisAccessors<coordinateFrames::ECEFFrame<HorizontalDatum>, Derived, Tuple> : SiteAccessors<Derived, Tuple>
+		template<class Base>
+		struct XYZAccessors : Base
 		{
-			using base = AxisAccessorBase<Derived, Tuple>;
+			using base = Base;
 			[[nodiscard]] constexpr auto x() const { return base::template slot<0>(); }
 			[[nodiscard]] constexpr auto y() const { return base::template slot<1>(); }
 			[[nodiscard]] constexpr auto z() const { return base::template slot<2>(); }
 			constexpr void               setX(typename base::template slot_type<0> v) { base::template setSlot<0>(v); }
 			constexpr void               setY(typename base::template slot_type<1> v) { base::template setSlot<1>(v); }
 			constexpr void               setZ(typename base::template slot_type<2> v) { base::template setSlot<2>(v); }
+		};
+
+		template<class Parent, class Transform, class Derived, class Tuple>
+		struct AxisAccessors<coordinateFrames::BodyFrame<Parent, Transform>, Derived, Tuple>
+		    : XYZAccessors<AxisAccessorBase<Derived, Tuple>> {};
+
+		template<class HorizontalDatum, class Derived, class Tuple>
+		struct AxisAccessors<coordinateFrames::ECEFFrame<HorizontalDatum>, Derived, Tuple> : XYZAccessors<SiteAccessors<Derived, Tuple>>
+		{
+			using base = AxisAccessorBase<Derived, Tuple>;
 
 			/// Signed change in these axes, expressed in the station's length unit.
 			[[nodiscard]] constexpr auto displacement(const auto& velocity, const auto& epoch) const

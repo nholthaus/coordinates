@@ -71,8 +71,11 @@ components are zero.
 
 ### Verification
 
-The [coordinate suite](../test/coordinateTest.h) checks the ENU to NED axis
-swap and ellipsoidal height identity at compile time. At runtime it compares
+The [coordinate suite](../test/coordinateTest.h) checks both directions of
+look angle, local and ellipsoidal conversions at compile time. A mounted
+point crosses a dated change of Earth frame in a constant expression.
+Another test converts a fixed site to ECEF at compile time and finishes
+the EGM96 height conversion at runtime. The suite also compares
 the local shortcut and the general conversion on a 3–4–5 triangle at three
 heights, checks an offset mount yawed through 90° and projects it between
 two equatorial sites. The [vertical datum tests](../test/verticalDatumTest.h)

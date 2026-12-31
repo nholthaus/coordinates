@@ -61,12 +61,6 @@
 
 inline namespace coordinates
 {
-	inline namespace coordinateFrames
-	{
-		template<class Parent, class Transform>
-		struct BodyFrame;
-	}
-
 	inline namespace traits
 	{
 		namespace detail
@@ -138,16 +132,6 @@ inline namespace coordinates
 
 			template<class Frame>
 			using vector_ecef = vector_ecef_frame<ecef_horizontal_datum_t<axes_datum_t<Frame>>>;
-
-			// Only strip fixed mounts. A custom child can supply its own conversion policy.
-			template<class Frame>
-			struct unmounted { using type = Frame; };
-
-			template<class Parent, class Transform>
-			struct unmounted<BodyFrame<Parent, Transform>> : unmounted<Parent> {};
-
-			template<class Frame>
-			concept mounted = !std::same_as<Frame, typename unmounted<Frame>::type>;
 
 			// Height changes the position of a tangent plane, never the orientation of its axes.
 			[[nodiscard]] constexpr bool sameAxes(const FrameData& a, const FrameData& b)
@@ -227,6 +211,7 @@ inline namespace coordinates
 	{
 		template<class, class> friend class Vector;
 		static constexpr bool tracksOrigin = units::same_dimension<Unit, units::velocity::meters_per_second<>>;
+		static constexpr bool hasXYZ = traits::is_cartesian_frame<Frame> && (!traits::is_local_frame<Frame> || traits::detail::mounted<Frame>);
 
 	public:
 		//////////////////////////////////////////////////////////////////////////
@@ -448,9 +433,9 @@ inline namespace coordinates
 		{ return traits::detail::call_centrifugalAcceleration(*this, offset); }
 
 		/// Axis names come from the frame. Keep the component's unit and representation.
-		[[nodiscard]] constexpr Unit x() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.x(); }
-		[[nodiscard]] constexpr Unit y() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.y(); }
-		[[nodiscard]] constexpr Unit z() const requires (traits::is_cartesian_frame<Frame> && !traits::is_local_frame<Frame>) { return m_vector.z(); }
+		[[nodiscard]] constexpr Unit x() const requires hasXYZ { return m_vector.x(); }
+		[[nodiscard]] constexpr Unit y() const requires hasXYZ { return m_vector.y(); }
+		[[nodiscard]] constexpr Unit z() const requires hasXYZ { return m_vector.z(); }
 
 		[[nodiscard]] constexpr Unit east() const requires std::same_as<Frame, ENUFrame<datum_type>> { return m_vector.x(); }
 		[[nodiscard]] constexpr Unit north() const requires std::same_as<Frame, ENUFrame<datum_type>> { return m_vector.y(); }

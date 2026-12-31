@@ -49,6 +49,28 @@ inline namespace coordinates
 	using namespace units::length;
 	using namespace units::angle;
 
+	inline namespace coordinateFrames
+	{
+		template<class Parent, class Transform>
+		struct BodyFrame;
+	}
+
+	inline namespace traits
+	{
+		namespace detail
+		{
+			// Only strip fixed mounts. A custom child can supply its own conversion policy.
+			template<class Frame>
+			struct unmounted { using type = Frame; };
+
+			template<class Parent, class Transform>
+			struct unmounted<BodyFrame<Parent, Transform>> : unmounted<Parent> {};
+
+			template<class Frame>
+			concept mounted = !std::same_as<Frame, typename unmounted<Frame>::type>;
+		}
+	}
+
 	// The one primary template every position type is an alias of. Forward-declared here so a consumer that
 	// only names a position by value (algorithm.h, the vectors, the tests) needs no definition; the body
 	// lives in coordinate.h. An alias template to a forward-declared class template is well-formed C++.
@@ -64,6 +86,13 @@ inline namespace coordinates
 	template<class Datum, template<class> class Units = meters>
 	using PositionECEF =
 	        Coordinate<coordinateFrames::ECEFFrame<typename traits::datum_traits<Datum>::horizontal_datum>, std::tuple<Units<double>, Units<double>, Units<double>>, FrameData>;
+
+	/// A body-relative (x, y, z) position on a fixed mount. The parent supplies the datum and any local origin.
+	template<class Frame, template<class> class Units = meters>
+	    requires (traits::detail::mounted<Frame> && units::Length<Units<double>> &&
+	              traits::is_cartesian_frame<typename traits::detail::unmounted<Frame>::type> &&
+	              traits::accepts_conversion_data<typename traits::detail::unmounted<Frame>::type, FrameData>)
+	using PositionXYZ = Coordinate<Frame, std::tuple<Units<double>, Units<double>, Units<double>>, FrameData>;
 
 	/// A locally-level East-North-Up position in `Datum`, pinned to a geodetic origin, in the chosen length unit.
 	template<class Datum, template<class> class DistanceUnits = meters>

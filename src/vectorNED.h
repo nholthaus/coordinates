@@ -39,9 +39,7 @@
 //	INCLUDES
 //------------------------
 
-#include <cassert>
 #include <ostream>
-#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 
@@ -51,19 +49,6 @@
 
 inline namespace coordinates
 {
-	namespace detail
-	{
-		constexpr void requireSameFrameData(const FrameData& lhs, const FrameData& rhs, const char* message)
-		{
-#ifndef NDEBUG
-			assert((lhs == rhs) && message);
-#endif
-
-			if (lhs != rhs)
-				throw std::logic_error(message);
-		}
-	}    // namespace detail
-
 	//	----------------------------------------------------------------------------
 	//	CLASS		VectorNED
 	//  ----------------------------------------------------------------------------

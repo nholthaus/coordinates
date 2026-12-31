@@ -52,7 +52,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release -R GeoTIFFTest --output-on-failure
 ```
 
-The option defaults to off. DTED and geoid tables are independent. An installed consumer uses `find_package(coordinates 2.1 CONFIG REQUIRED)` and links `coordinates::coordinates`. Keep the GDAL runtime, GDAL data directory and PROJ database available when running the application. The tests generate local files in C++ and need no downloaded tiles.
+The option defaults to off. DTED and geoid tables are independent. An installed consumer uses `find_package(coordinates 2.2 CONFIG REQUIRED)` and links `coordinates::coordinates`. Keep the GDAL runtime, GDAL data directory and PROJ database available when running the application. The tests generate local files in C++ and need no downloaded tiles.
 
 ## Read a USGS seamless elevation tile
 

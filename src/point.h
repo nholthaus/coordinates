@@ -48,26 +48,28 @@ inline namespace coordinates
 	//----------------------------------
 	inline namespace traits
 	{
-		/**
-		 * @brief		Traits class defining properties of Units.
-		 * @details
-		 */
 		namespace detail
 		{
+			/// Expose the frame, tuple and frame data together, or none of them.
 			template<class, typename = void>
 			struct point_traits
 			{
-				typedef void reference_frame;
-				typedef void tuple_type;
-				typedef void frame_data_type;
+				using reference_frame = void;
+				using tuple_type      = void;
+				using frame_data_type = void;
 			};
 
 			template<class Point>
-			struct point_traits<Point, std::void_t<typename Point::reference_frame, typename Point::tuple_type, typename Point::frame_data_type>>
+			    requires requires {
+				    typename Point::reference_frame;
+				    typename Point::tuple_type;
+				    typename Point::frame_data_type;
+			    }
+			struct point_traits<Point, void>
 			{
-				typedef Point::reference_frame reference_frame;
-				typedef Point::tuple_type      tuple_type;
-				typedef Point::frame_data_type frame_data_type;
+				using reference_frame = Point::reference_frame;
+				using tuple_type      = Point::tuple_type;
+				using frame_data_type = Point::frame_data_type;
 			};
 		}    // namespace detail
 
@@ -190,28 +192,16 @@ inline namespace coordinates
 
 		namespace detail
 		{
-			/**
-			 * @brief		vector traits implementation for classes which are not vectors.
-			 */
+			/// Only a tagged vector exposes the shared coordinate types through vector_traits.
 			template<class, typename = void>
-			struct vector_traits
+			struct vector_traits : point_traits<void>
 			{
-				typedef void tuple_type;
-				typedef void frame_data_type;
-				typedef void reference_frame;
 			};
 
-			/**
-			 * @brief		Traits class defining the properties of a vector.
-			 * @details		A vector is distinct from a point: it represents a directed quantity and
-			 *					may or may not be anchored to an origin depending on the reference frame.
-			 */
 			template<class V>
-			struct vector_traits<V, std::void_t<typename V::reference_frame, typename V::tuple_type, typename V::frame_data_type, typename V::vector_tag>>
+			    requires requires { typename V::vector_tag; }
+			struct vector_traits<V, void> : point_traits<V>
 			{
-				typedef typename V::reference_frame reference_frame;
-				typedef typename V::tuple_type      tuple_type;
-				typedef typename V::frame_data_type frame_data_type;
 			};
 		}    // namespace detail
 
@@ -285,6 +275,27 @@ inline namespace coordinates
 
 	namespace dispatchers
 	{
+		// setFrameData makes a local origin explicit, even at (0,0,0). Copy the
+		// original's anchor state when available. Keep the point protocol for
+		// third-party types that need only construction and setters.
+		template<is_cartesian_point Point>
+		[[nodiscard]] constexpr Point withComponents(const Point& source, auto x, auto y, auto z)
+		{
+			if constexpr (requires { source.hasOrigin(); Point(source); })
+			{
+				Point result(source);
+				result.setPoint(x, y, z);
+				return result;
+			}
+			else
+			{
+				Point result;
+				result.setPoint(x, y, z);
+				result.setFrameData(source.frameData());
+				return result;
+			}
+		}
+
 		/// Only equal frame data permit the nearest common Cartesian frame.
 		/// Otherwise resolve both points to the root, each at its own origin and date.
 		template<is_point L, is_point R>
@@ -326,33 +337,27 @@ bool operator!=(const PointLhs& lhs, const PointRhs& rhs)
 }
 
 template<is_cartesian_point Point>
-Point operator*(const Point& p, dimensionless<> factor)
+constexpr Point operator*(const Point& p, dimensionless<> factor)
 {
-	auto x = std::get<0>(p.point());
-	auto y = std::get<1>(p.point());
-	auto z = std::get<2>(p.point());
-
-	Point ret;
-	ret.setPoint(x * factor, y * factor, z * factor);
-	ret.setFrameData(p.frameData());
-	return ret;
+	if constexpr (requires(Point& q) { Point(p); q *= factor; })
+	{
+		Point result(p);
+		result *= factor;
+		return result;
+	}
+	else
+	{
+		const auto [x, y, z] = p.point();
+		return coordinates::dispatchers::withComponents(p, x * factor, y * factor, z * factor);
+	}
 }
 
 template<is_cartesian_point Point>
-Point operator*(dimensionless<> factor, const Point& p)
-{
-	auto x = std::get<0>(p.point());
-	auto y = std::get<1>(p.point());
-	auto z = std::get<2>(p.point());
-
-	Point ret;
-	ret.setPoint(x * factor, y * factor, z * factor);
-	ret.setFrameData(p.frameData());
-	return ret;
-}
+constexpr Point operator*(dimensionless<> factor, const Point& p)
+{ return p * factor; }
 
 template<is_cartesian_point PointLhs, is_cartesian_point PointRhs>
-PointLhs operator+(const PointLhs& lhs, const PointRhs& rhs)
+constexpr PointLhs operator+(const PointLhs& lhs, const PointRhs& rhs)
 {
 	static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
 
@@ -369,18 +374,15 @@ PointLhs operator+(const PointLhs& lhs, const PointRhs& rhs)
 	auto y1 = std::get<1>(r);
 	auto z1 = std::get<2>(r);
 
-	PointLhs ret;
-	ret.setPoint(x0 + x1, y0 + y1, z0 + z1);
-	ret.setFrameData(lhs.frameData());
-	return ret;
+	return coordinates::dispatchers::withComponents(lhs, x0 + x1, y0 + y1, z0 + z1);
 }
 
 template<is_cartesian_point Point>
-Point operator+(const Point& p)
+constexpr Point operator+(const Point& p)
 { return p; }
 
 template<is_cartesian_point PointLhs, is_cartesian_point PointRhs>
-PointLhs operator-(const PointLhs& lhs, const PointRhs& rhs)
+constexpr PointLhs operator-(const PointLhs& lhs, const PointRhs& rhs)
 {
 	static_assert(is_convertible_point<PointLhs, PointRhs>, "No known conversion between types `PointLhs` and `PointRhs`.");
 
@@ -397,36 +399,30 @@ PointLhs operator-(const PointLhs& lhs, const PointRhs& rhs)
 	const auto y1 = std::get<1>(r);
 	const auto z1 = std::get<2>(r);
 
-	PointLhs ret;
-	ret.setPoint(x0 - x1, y0 - y1, z0 - z1);
-	ret.setFrameData(lhs.frameData());
-	return ret;
+	return coordinates::dispatchers::withComponents(lhs, x0 - x1, y0 - y1, z0 - z1);
 }
 
 template<is_cartesian_point Point>
-Point operator-(const Point& p)
+constexpr Point operator-(const Point& p)
 {
-	auto x = std::get<0>(p.point());
-	auto y = std::get<1>(p.point());
-	auto z = std::get<2>(p.point());
-
-	Point ret;
-	ret.setPoint(-x, -y, -z);
-	ret.setFrameData(p.frameData());
-	return ret;
+	const auto [x, y, z] = p.point();
+	return coordinates::dispatchers::withComponents(p, -x, -y, -z);
 }
 
 template<is_cartesian_point Point>
-Point operator/(const Point& p, dimensionless<> divisor)
+constexpr Point operator/(const Point& p, dimensionless<> divisor)
 {
-	auto x = std::get<0>(p.point());
-	auto y = std::get<1>(p.point());
-	auto z = std::get<2>(p.point());
-
-	Point ret;
-	ret.setPoint(x / divisor, y / divisor, z / divisor);
-	ret.setFrameData(p.frameData());
-	return ret;
+	if constexpr (requires(Point& q) { Point(p); q /= divisor; })
+	{
+		Point result(p);
+		result /= divisor;
+		return result;
+	}
+	else
+	{
+		const auto [x, y, z] = p.point();
+		return coordinates::dispatchers::withComponents(p, x / divisor, y / divisor, z / divisor);
+	}
 }
 
 #endif    // point_h

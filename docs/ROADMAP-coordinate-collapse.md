@@ -2,7 +2,7 @@
 
 [Integration roadmap](ROADMAP-modernization.md) · [Original design](https://github.com/nholthaus/coordinates/blob/e58011754e8e1cdf01a1ae5d4a8eccaa102d1ab3/docs/ROADMAP-coordinate-collapse.md)
 
-**The five position types now share one implementation.** A position has an origin.
+**The six position types share one implementation.** A position has an origin.
 A free vector changes basis without the translation applied to a position. Keep this
 distinction when sharing code between them.
 
@@ -10,7 +10,7 @@ distinction when sharing code between them.
 
 | Design decision | Implementation |
 | --- | --- |
-| Declare the public types once | [coordinates_fwd.h](../src/coordinates_fwd.h) forward-declares `Coordinate<Frame, Tuple, FrameDataType>` and defines the `PositionECEF`, `PositionGeodetic`, `PositionENU`, `PositionNED` and `PositionAER` aliases. Their component units are configurable with a fixed `double` representation. |
+| Declare the public types once | [coordinates_fwd.h](../src/coordinates_fwd.h) forward-declares `Coordinate<Frame, Tuple, FrameDataType>` and defines the `PositionECEF`, `PositionGeodetic`, `PositionENU`, `PositionNED`, `PositionAER` and [`PositionXYZ`](../README.md#body-relative-positions) aliases. Their component units are configurable with a fixed `double` representation. |
 | Share storage and projection | [Coordinate](../src/coordinate.h) owns the point tuple, frame data, constructors, assignment and common operations. [AxisAccessors](../src/axisAccessors.h) supplies named members such as `east()`, `bearingTo()` and `fromObserver()` for the appropriate frames. |
 | Preserve local origins | An explicit anchor at latitude, longitude and altitude zero is valid. An unanchored local destination can adopt a source origin. Projection into an explicitly supplied origin and date keeps both. [Shortcuts](../src/frameAxes.h) for ENU, NED and AER require a matching datum and origin. |
 | Preserve the physical reference | [ECEF](../src/coordinates_fwd.h) retains the horizontal datum. An [ellipsoid intersection](../src/intersection.h) uses this datum. Local geodetic origins also carry a vertical reference. |

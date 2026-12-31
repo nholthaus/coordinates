@@ -347,6 +347,91 @@ namespace
 		       coordinates::convert<Geo::base_frame_type, Geo>(base) == base;
 	}());
 
+	template<class P>
+	constexpr bool axesNear(const P& a, const P& b, auto firstTwo, meters<> third)
+	{
+		const auto [x, y, z] = a.point();
+		const auto [u, v, w] = b.point();
+		const auto near = [](auto value, auto expected, auto tol) { return expected - tol <= value && value <= expected + tol; };
+		return near(x, u, firstTwo) && near(y, v, firstTwo) && near(z, w, third);
+	}
+
+	TEST_F(CoordinateTest, obliqueSiteAndLookAnglesFoldInBothDirections)
+	{
+		using Site = PositionGeodetic<datums::ITRS2008>;
+		constexpr Site site(30_deg, -45_deg, 120_m);
+		// GRS80 prime vertical radius a / sqrt(1 - e^2 / 4) at 30 degrees.
+		constexpr ITRS reference(3909141.242491836_m, -3909141.242491835_m, 3170433.735292082_m);
+		constexpr ITRS earth = site;
+		constexpr Site back = reference;
+		static_assert(axesNear(earth, reference, 1e-7_m, 1e-7_m));
+		static_assert(axesNear(back, site, 1e-10_deg, 1e-7_m));
+
+		// Horizontal 3-4-5 triangle, with a 12 m rise and a 13 m slant range.
+		constexpr LLA origin(30_deg, -45_deg, 120_m);
+		constexpr NED target(4_m, 3_m, -12_m, origin);
+		constexpr AER angles(36.869897645844_deg, 67.380135051960_deg, 13_m, origin);
+		constexpr AER look = target;
+		constexpr NED local = angles;
+		static_assert(axesNear(look, angles, 1e-10_deg, 1e-10_m));
+		static_assert(axesNear(local, target, 1e-10_m, 1e-10_m));
+
+		// Squaring either horizontal leg directly would underflow or overflow.
+		constexpr AER tiny = NED(3e-200_m, 4e-200_m, 0_m, origin);
+		constexpr AER huge = NED(3e200_m, 4e200_m, 0_m, origin);
+		static_assert(tiny.range().raw() > 4.999999999999e-200 && tiny.range().raw() < 5.000000000001e-200);
+		static_assert(huge.range().raw() > 4.999999999999e200 && huge.range().raw() < 5.000000000001e200);
+
+		volatile double latitude = 30, east = 3;
+		const ITRS runtimeEarth = Site(degrees<>(+latitude), -45_deg, 120_m);
+		const AER runtimeLook = NED(4_m, meters<>(+east), -12_m, origin);
+		EXPECT_TRUE(axesNear(runtimeEarth, earth, 1e-7_m, 1e-7_m));
+		EXPECT_TRUE(axesNear(Site(runtimeEarth), back, 1e-10_deg, 1e-7_m));
+		EXPECT_TRUE(axesNear(runtimeLook, look, 1e-10_deg, 1e-10_m));
+		EXPECT_TRUE(axesNear(NED(runtimeLook), local, 1e-10_m, 1e-10_m));
+	}
+
+	TEST_F(CoordinateTest, mountedPointFoldsThroughLocalAxesAndDatedEarthFrames)
+	{
+		using Datum = datums::ITRS2008;
+		using Mount = BodyFrame<NEDFrame<Datum>, Offset<1_m, 2_m, 3_m>>;
+		using Local = PositionENU<Datum>;
+		using Result = PositionECEF<datums::ITRS2014>;
+		constexpr PositionGeodetic<Datum> site(30_deg, -45_deg, 120_m);
+		constexpr Local local(3_m, 4_m, 12_m, site, 2020_yr);
+		// Project east, north and up onto the three GRS80 Earth axes at the site.
+		constexpr ITRS reference(3909149.298067845_m, -3909145.055427157_m, 3170443.199393697_m, 2020_yr);
+		constexpr ITRS earth = local;
+		constexpr Local back(reference, site, 2020_yr);
+		static_assert(axesNear(earth, reference, 1e-7_m, 1e-7_m));
+		static_assert(axesNear(back, local, 1e-7_m, 1e-7_m));
+
+		// NED (4, 3, -12) becomes ENU (3, 4, 12). At 2020 the 2008 -> 2014
+		// tie adds (-1.6, -1.9, -1.4) mm and scales by -0.28 ppb.
+		constexpr Result expected(3909149.295373283_m, -3909145.056232597_m, 3170443.197105973_m);
+		constexpr Result folded = PositionXYZ<Mount>(3_m, 1_m, -15_m, site, 2020_yr);
+		static_assert(folded.date() == 2020_yr && axesNear(folded, expected, 1e-7_m, 1e-7_m));
+
+		volatile double year = 2020;
+		const PositionXYZ<Mount> point(3_m, 1_m, -15_m, site, years<>(+year));
+		const Result runtime = point;
+		EXPECT_UNITS_EQ(2020_yr, runtime.date());
+		EXPECT_TRUE(axesNear(runtime, folded, 1e-7_m, 1e-7_m));
+		EXPECT_TRUE(axesNear(Local(ITRS(point), site, 2020_yr), back, 1e-7_m, 1e-7_m));
+	}
+
+#if defined(COORDINATES_ENABLE_EGM96) && COORDINATES_ENABLE_EGM96
+	TEST_F(CoordinateTest, foldedEarthPointCanFinishWithARuntimeGeoidLookup)
+	{
+		constexpr ECEF chicago = LLA(41.87917_deg, -87.62917_deg, 100_m, 2020_yr);
+		const PositionGeodetic<datums::WGS84_G1674_MSL> msl = chicago;
+		EXPECT_UNITS_NEAR(41.87917_deg, msl.latitude(), 1e-10_deg);
+		EXPECT_UNITS_NEAR(-87.62917_deg, msl.longitude(), 1e-10_deg);
+		EXPECT_UNITS_NEAR(133.94_m, msl.altitude(), 0.01_m);
+		EXPECT_UNITS_EQ(2020_yr, msl.date());
+	}
+#endif
+
 	TEST_F(CoordinateTest, lookAnglesUseTheDestinationOriginOnBothPaths)
 	{
 		const LLA site(0_deg, 0_deg, 12_m);

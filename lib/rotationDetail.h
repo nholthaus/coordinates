@@ -30,7 +30,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 //
 /// @brief      Constant-evaluation helpers shared by the rotation-math representations.
-/// @details    Supplies `constexpr` trigonometric primitives used ONLY when a rotation conversion is
+/// @details    Supplies `constexpr` trigonometric primitives used ONLY when a coordinate or rotation conversion is
 ///             evaluated in a constant-expression context; at runtime the callers dispatch to the
 ///             standard-library / `units` trig for full-accuracy results. Also provides small
 ///             dependency-free scalar helpers (dimensionless square root, hypot) so the representations
@@ -67,9 +67,7 @@ inline namespace coordinates
 		//	CONSTEXPR TRIG PRIMITIVES
 		//----------------------------------
 
-		/**
-		 * @brief	Reduce an angle in radians to the interval (-pi, pi].
-		 */
+		/// Reduce an angle in radians to the interval (-pi, pi].
 		constexpr double wrapRadians(double radians) noexcept
 		{
 			const double twoPi = 2.0 * PI;
@@ -79,37 +77,40 @@ inline namespace coordinates
 		}
 
 		/**
-		 * @brief	Constant-evaluable sine (radians), Taylor series about the reduced angle.
+		 * @brief	Constant-evaluable sine or cosine. Reduce to the nearest quadrant first.
+		 * @details	Retain the low part of pi/2 when subtracting. A tiny change of sign near
+		 *			a pole or the date line can put the recovered longitude in another quadrant.
 		 */
-		constexpr double sinConstexpr(double radians) noexcept
+		constexpr double sinCosConstexpr(double radians, bool cosine) noexcept
 		{
-			const double x    = wrapRadians(radians);
-			const double x2   = x * x;
-			double       term = x;
-			double       sum  = x;
-			for (int n = 1; n < 24; ++n)
+			constexpr double halfPi = PI / 2.0;
+			constexpr double tail   = 6.123233995736766e-17; // pi/2 - nearest double
+			if (radians > 2 * PI || radians < -2 * PI) radians = wrapRadians(radians);
+			const int turns = static_cast<int>(radians / halfPi + (radians < 0 ? -0.5 : 0.5));
+			const double x = (radians - turns * halfPi) - turns * tail;
+			const int quadrant = (turns + 4 + (cosine ? 1 : 0)) % 4;
+
+			// Evaluate sine in even quadrants, cosine in odd ones. |x| <= pi/4.
+			const int first = quadrant % 2 == 0 ? 1 : 0;
+			double term = first ? x : 1.0;
+			double sum  = term;
+			for (int k = first + 2; k < 48; k += 2)
 			{
-				term *= -x2 / static_cast<double>((2 * n) * (2 * n + 1));
+				term *= -(x * x) / ((k - 1) * k);
+				if (sum + term == sum) break;
 				sum += term;
 			}
-			return sum;
+			return quadrant < 2 ? sum : -sum;
 		}
 
-		/**
-		 * @brief	Constant-evaluable cosine (radians), Taylor series about the reduced angle.
-		 */
+		constexpr double sinConstexpr(double radians) noexcept
+		{
+			return sinCosConstexpr(radians, false);
+		}
+
 		constexpr double cosConstexpr(double radians) noexcept
 		{
-			const double x    = wrapRadians(radians);
-			const double x2   = x * x;
-			double       term = 1.0;
-			double       sum  = 1.0;
-			for (int n = 1; n < 24; ++n)
-			{
-				term *= -x2 / static_cast<double>((2 * n - 1) * (2 * n));
-				sum += term;
-			}
-			return sum;
+			return sinCosConstexpr(radians, true);
 		}
 
 		/**
@@ -156,6 +157,7 @@ inline namespace coordinates
 			for (int n = 1; n < 60; ++n)
 			{
 				term *= (2.0 * n * x2) / ((2.0 * n + 1.0) * (1.0 + x2));
+				if (sum + term == sum) break;
 				sum += term;
 			}
 			double result = reduced ? (PI / 2.0 - sum) : sum;

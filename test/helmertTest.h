@@ -311,6 +311,35 @@ TEST_F(HelmertTest, inverse)
 	EXPECT_NEAR(11.59935, inv::rz().to<double>(), 1e-6);
 }
 
+TEST_F(HelmertTest, ConstantTransforms)
+{
+    // Compare both directions to the published coordinates, independently of a round trip.
+    constexpr auto within = [](CartesianTuple delta, meters<> tolerance) {
+        return -tolerance < delta.x() && delta.x() < tolerance &&
+               -tolerance < delta.y() && delta.y() < tolerance &&
+               -tolerance < delta.z() && delta.z() < tolerance;
+    };
+
+    // EPSG Guidance 7.2, section 2.4.3.2.1
+    using Fixed = EPSG_GUIDANCE_7_2_SEC_24321;
+    constexpr CartesianTuple wgs72{3657660.66_m, 255768.55_m, 5201382.11_m};
+    constexpr CartesianTuple wgs84{3657660.78_m, 255778.43_m, 5201387.75_m};
+    constexpr auto back = inversePositionVectorTransform<Fixed>(wgs84);
+    static_assert(within(positionVectorTransform<Fixed>(wgs72) - wgs84, 1_cm));
+    static_assert(within(back - wgs72, 1_cm));
+    static_assert(back == inversePositionVectorTransform<Fixed>(wgs84.x(), wgs84.y(), wgs84.z()));
+
+    // EPSG Guidance 7.2, section 2.4.3.4. All seven rates contribute at the observation date.
+    using Moving = horizontalDatums::GDA94;
+    constexpr CartesianTuple itrf2008{-3789470.710_m, 4841770.404_m, -1690893.952_m};
+    constexpr CartesianTuple gda94{-3789470.004_m, 4841770.686_m, -1690895.108_m};
+    constexpr auto date = 2013.90_yr;
+    constexpr auto original = inversePositionVectorTransform<Moving>(gda94, date);
+    static_assert(within(positionVectorTransform<Moving>(itrf2008, date) - gda94, 0.5_mm));
+    static_assert(within(original - itrf2008, 0.5_mm));
+    static_assert(original == inversePositionVectorTransform<Moving>(gda94.x(), gda94.y(), gda94.z(), date));
+}
+
 TEST_F(HelmertTest, 7ParamTransform)
 {
     // Source "EPSG Guidance 7.2, Section 2.4.3.2.1" example
