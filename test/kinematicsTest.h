@@ -128,6 +128,103 @@ inline namespace coordinates
 		(void)rps{};
 	}
 
+	TEST_F(KinematicsTest, transportNeedsTheSitesLocalAxes)
+	{
+		const PositionGeodetic<Wgs> site(0_deg, -90_deg, 0_m, 2024.25_yr);
+		const PositionGeodetic<Wgs> other(0_deg, 90_deg, 0_m, site.date());
+		const NedV east(0_mps, 100_mps, 0_mps, other, other.date());
+		EXPECT_THROW((void)transportRate(site, east), std::invalid_argument);
+		EXPECT_THROW((void)site.transportRate(east), std::invalid_argument);
+
+		// East at 90 E points along -X in ECEF, which is west at 90 W.
+		const EcefV earth = east;
+		EXPECT_NEAR(-100, earth.x().raw(), 1e-13);
+		NedV local(0_mps, 100_mps, 0_mps, site, site.date());
+		EXPECT_NEAR(100.0 / 6378137, site.transportRate(local).north().raw(), 1e-18);
+		local = earth;
+		const auto rate = site.transportRate(local);
+		EXPECT_NEAR(-100.0 / 6378137, rate.north().raw(), 1e-18);
+		EXPECT_EQ(rate.vector(), transportRate(site, local).vector());
+		EXPECT_EQ(rate.frameData(), local.frameData());
+
+		const PositionGeodetic<Wgs> differentLatitude(1_deg, -90_deg, 0_m, site.date());
+		EXPECT_THROW((void)differentLatitude.transportRate(local), std::invalid_argument);
+	}
+
+	TEST_F(KinematicsTest, transportDistinguishesOmittedAndExplicitMetadata)
+	{
+		const PositionGeodetic<Wgs> site(0_deg, 0_deg, 0_m, 2024.25_yr);
+		const NedV current(0_mps, 100_mps, 0_mps, site);
+		EXPECT_EQ(site.date(), current.date());
+		EXPECT_EQ(site.date(), site.transportRate(current).date());
+		const NedV earlier(0_mps, 100_mps, 0_mps, site, Wgs::epoch());
+		EXPECT_EQ(Wgs::epoch(), earlier.date());
+		EXPECT_THROW((void)transportRate(site, earlier), std::invalid_argument);
+		EXPECT_THROW((void)site.transportRate(earlier), std::invalid_argument);
+
+		// A real (0, 0, 0) origin at the datum epoch must work, even though
+		// its numeric frame data also describe a default-constructed vector.
+		const PositionGeodetic<Wgs> zero(0_deg, 0_deg, 0_m, Wgs::epoch());
+		const NedV anchored(0_mps, 100_mps, 0_mps, zero);
+		NedV components(0_mps, 100_mps, 0_mps);
+		EXPECT_EQ(anchored.frameData(), components.frameData());
+		EXPECT_THROW((void)zero.transportRate(components), std::invalid_argument);
+		EXPECT_THROW((void)zero.transportRate(NedV{}), std::invalid_argument);
+		components.setFrameData(anchored.frameData());
+		EXPECT_EQ(zero.transportRate(anchored).vector(), zero.transportRate(components).vector());
+	}
+
+	TEST_F(KinematicsTest, velocityAnchorSurvivesChangesOfAxesAndUnits)
+	{
+		using Millimetres = Vector<ENUFrame<Wgs>, decltype(1_mm / 1_s)>;
+		const PositionGeodetic<Wgs> zero(0_deg, 0_deg, 0_m);
+		const NedV anchored(0_mps, 1_mps, 0_mps, zero);
+		const NedV blank(0_mps, 1_mps, 0_mps);
+		const Vector<NEDFrame<Wgs>, units::dimensionless<>> axis(0., 0., 1.);
+		EXPECT_THROW((void)(anchored + blank), std::logic_error);
+		EXPECT_THROW((void)(blank - anchored), std::logic_error);
+
+		for (const NedV& source : {anchored, blank})
+		{
+			EXPECT_EQ(source.hasOrigin(), source.cross(axis).hasOrigin());
+			EXPECT_EQ(source.hasOrigin(), axis.cross(source).hasOrigin());
+			const EcefV earth = source;
+			const Millimetres local = earth;
+			const NedV back = local;
+			const auto reversed = (back + source) * units::dimensionless<>(-0.5);
+			EXPECT_EQ(source.hasOrigin(), reversed.hasOrigin());
+			EXPECT_EQ(-1_mps, reversed.east());
+			if (source.hasOrigin())
+			{
+				EXPECT_NEAR(-1.0 / 6378137, zero.transportRate(reversed).north().raw(), 1e-18);
+			}
+			else
+			{
+				EXPECT_THROW((void)zero.transportRate(reversed), std::invalid_argument);
+			}
+		}
+
+		// Only velocities inherit an omitted observation date from the site.
+		const PositionGeodetic<Wgs> dated(32_deg, 154_deg, 100_m, 2024.25_yr);
+		const Vector<NEDFrame<Wgs>> offset(0_m, 1_m, 0_m, dated);
+		EXPECT_EQ(Wgs::epoch(), offset.date());
+	}
+
+	TEST_F(KinematicsTest, transportUsesSiteHeightAndPolarMeridian)
+	{
+		const PositionGeodetic<Wgs> origin(0_deg, -180_deg, 25_m);
+		const PositionGeodetic<Wgs> site(0_deg, 180_deg, 100_m);
+		const NedV east(0_mps, 100_mps, 0_mps, origin);
+		const auto rate = site.transportRate(east);
+		EXPECT_NEAR(100.0 / (6378137 + 100), rate.north().raw(), 1e-18);
+		EXPECT_EQ(site.point(), rate.frameData().origin);
+
+		const PositionGeodetic<Wgs> pole(90_deg, 45_deg, 0_m);
+		const PositionGeodetic<Wgs> other(90_deg, 135_deg, 0_m);
+		const NedV north(1_mps, 0_mps, 0_mps, other);
+		EXPECT_THROW((void)pole.transportRate(north), std::invalid_argument);
+	}
+
 	TEST_F(KinematicsTest, transportRateUsesEllipsoidHeightAndKeepsLocalFrame)
 	{
 		struct RaisedGeoid

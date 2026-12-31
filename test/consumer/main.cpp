@@ -40,6 +40,18 @@ int main()
         return 1;
 
     Entity<datums::WGS84_G1674> aircraft(ECEF(6378137_m, 0_m, 0_m));
+    // The installed headers must carry the observation through both a point and a ray.
+    auto& sensor = aircraft.attach(CartesianTuple(5_m, 0_m, 0_m));
+    const auto reading = sensor.position(aircraft);
+    if (distance(reading, sensor.ray(aircraft).pointAt(2_m)) != 2_m)
+        return 1;
+    const VelocityVector<NED::reference_frame> velocity(0_mps, 100_mps, 0_mps, site);
+    if (site.transportRate(velocity).date() != site.date())
+        return 1;
+    const auto longLeg = LLA(0_deg, 0_deg, 0_m).inverseTo(LLA(0.5_deg, 179.5_deg, 0_m));
+    if (longLeg.usedSphericalFallback() || std::abs(longLeg.distance().raw() - 19936288.57896531) > 0.001)
+        return 1;
+
     const auto linear = 2_mps / 1_s;
     const auto roll = 1_rad / 1_s / 1_s;
     const auto change = aircraft.derivative({linear, {}, {}}, {roll, {}, {}});
