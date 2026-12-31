@@ -363,7 +363,17 @@ TEST(BodyFrameNested, ArithmeticPreservesWhetherTheOriginWasSupplied)
 {
 	const PositionXYZ<Wingtip> p{3_ft, 0_ft, 0_ft};
 	const LLA site(42_deg, -71_deg, 20_m);
-	const PositionXYZ<Wingtip> placed{3_ft, 0_ft, 0_ft, site};
+	const PositionXYZ<Wingtip> placed{6_m, -8_m, 10_m, site, 2024_yr};
+	for (const auto& scaled : {placed * 2, 2 * placed, placed + placed, placed / 0.5})
+	{
+		EXPECT_EQ(scaled.x(), 12_m);
+		EXPECT_EQ(scaled.y(), -16_m);
+		EXPECT_EQ(scaled.z(), 20_m);
+		EXPECT_EQ(scaled.frameData(), placed.frameData());
+		EXPECT_TRUE(scaled.hasOrigin());
+	}
+	EXPECT_EQ((-placed).x(), -6_m);
+	EXPECT_EQ((placed - 2 * placed).x(), -6_m);
 	for (auto q : {-p, p + p, p - p, p * 2, 2 * p, p / 2})
 	{
 		EXPECT_FALSE(q.hasOrigin());

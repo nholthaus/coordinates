@@ -339,8 +339,17 @@ bool operator!=(const PointLhs& lhs, const PointRhs& rhs)
 template<is_cartesian_point Point>
 constexpr Point operator*(const Point& p, dimensionless<> factor)
 {
-	const auto [x, y, z] = p.point();
-	return coordinates::dispatchers::withComponents(p, x * factor, y * factor, z * factor);
+	if constexpr (requires(Point& q) { Point(p); q *= factor; })
+	{
+		Point result(p);
+		result *= factor;
+		return result;
+	}
+	else
+	{
+		const auto [x, y, z] = p.point();
+		return coordinates::dispatchers::withComponents(p, x * factor, y * factor, z * factor);
+	}
 }
 
 template<is_cartesian_point Point>
@@ -403,8 +412,17 @@ constexpr Point operator-(const Point& p)
 template<is_cartesian_point Point>
 constexpr Point operator/(const Point& p, dimensionless<> divisor)
 {
-	const auto [x, y, z] = p.point();
-	return coordinates::dispatchers::withComponents(p, x / divisor, y / divisor, z / divisor);
+	if constexpr (requires(Point& q) { Point(p); q /= divisor; })
+	{
+		Point result(p);
+		result /= divisor;
+		return result;
+	}
+	else
+	{
+		const auto [x, y, z] = p.point();
+		return coordinates::dispatchers::withComponents(p, x / divisor, y / divisor, z / divisor);
+	}
 }
 
 #endif    // point_h
