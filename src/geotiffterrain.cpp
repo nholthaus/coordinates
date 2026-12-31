@@ -32,14 +32,17 @@ inline namespace coordinates
 					const auto id = OSRGetAuthorityCode(srs, key);
 					return name && id && std::string_view(name) == "EPSG" && id == code;
 				};
+				// Only the native NAD83 grid type accepts 4269. Its vertical reference
+				// is supplied by the product metadata when the TIFF is 2D.
+				const auto horizontal = verticalEPSG == 5703 ? "4269" : "4326";
 				if (OSRIsCompound(srs))
 				{
-					if (!hasCode("GEOGCS", "4326") || !verticalEPSG || unit != RasterUnit::Meters ||
+					if (!hasCode("GEOGCS", horizontal) || !verticalEPSG || unit != RasterUnit::Meters ||
 					    !hasCode("VERT_CS", std::to_string(verticalEPSG)))
 						throw TerrainException(TerrainError::WrongReference);
 				}
 				else if (!OSRIsGeographic(srs) ||
-				         !((hasCode(nullptr, "4326") && OSRGetAxesCount(srs) == 2) ||
+				         !((hasCode(nullptr, horizontal) && OSRGetAxesCount(srs) == 2) ||
 				           (!verticalEPSG && unit == RasterUnit::Meters && hasCode(nullptr, "4979"))))
 					throw TerrainException(TerrainError::WrongReference);
 			}

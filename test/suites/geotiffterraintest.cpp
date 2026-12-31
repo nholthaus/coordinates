@@ -395,5 +395,75 @@ namespace
 		write();
 		expectWrongReference();
 	}
+
+	template<class P>
+	concept samplesUSGS = requires(const Terrain<USGS3DEP>& field, const P& p) { field.elevation(p); };
+
+	using USGSElevation = Terrain<USGS3DEP>::elevation_type;
+	static_assert(!is_horizontal_datum<terrainReferences::NAD83>);
+	static_assert(!is_vertical_datum<terrainReferences::NAVD88>);
+	static_assert(std::same_as<USGSElevation::horizontal_datum, terrainReferences::NAD83>);
+	static_assert(std::same_as<USGSElevation::vertical_reference, terrainReferences::NAVD88>);
+	static_assert(std::same_as<USGSElevation::height_type, heights::Orthometric>);
+	static_assert(USGSElevation::surface == TerrainSurface::Ground);
+	static_assert(!samplesUSGS<Native> && !samplesUSGS<PositionGeodetic<datums::NAD83>>);
+
+	TEST_F(GeoTIFFTest, NativeNAD83SamplesRequireMatchingAreaMetadata)
+	{
+		transform = {-71.125, 0.25, 0, 42.0625, 0, -0.125};
+		pixels[2] = -9999;
+		write("EPSG:4269", "Area", "m", false, false, true);
+		expectWrongReference();
+		{
+			const Terrain terrain{USGS3DEP{file}};
+			EXPECT_DOUBLE_EQ(-2, terrain.elevation(42_deg, -71_deg).value().height.raw());
+			EXPECT_DOUBLE_EQ(0, terrain.elevation(42_deg, -70.75_deg).value().height.raw());
+			EXPECT_DOUBLE_EQ(3, terrain.elevation(41.9375_deg, -70.875_deg).value().height.raw());
+			EXPECT_EQ(terrain.elevation(42_deg, -70.5_deg), std::unexpected(TerrainError::NoData));
+			EXPECT_EQ(terrain.elevation(42_deg, -70.625_deg), std::unexpected(TerrainError::NoData));
+		}
+		write("EPSG:4269+5703", "Area", "m", false, false, true);
+		EXPECT_NO_THROW((USGS3DEP{file}));
+		write("EPSG:4269+5773", "Area", "m", false, false, true);
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+		write("EPSG:4326", "Area", "m", false, false, true);
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+		write("EPSG:6318", "Area", "m", false, false, true);
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+		write(nullptr, "Area", "m", false, false, true);
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+		write("EPSG:4269", "Point", "m", false, false, true);
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+		write("EPSG:4269", "Area", "ft", false, false, true);
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+		write("EPSG:4269", "Area", "m");
+		EXPECT_THROW((USGS3DEP{file}), TerrainException);
+	}
+
+#ifdef COORDINATES_TEST_3DEP_FILE
+	TEST_F(GeoTIFFTest, CapeCodMatchesIndependentTIFFSamples)
+	{
+		// Values decoded directly with libtiff. See docs/geotiff.md for the pixel indices and weights.
+		const USGS3DEP source{COORDINATES_TEST_3DEP_FILE};
+		const Terrain terrain{source};
+		const auto& grid = source.grid();
+		EXPECT_EQ(3612, grid.rows);
+		EXPECT_EQ(3612, grid.columns);
+		EXPECT_FALSE(grid.pointRegistered);
+		EXPECT_EQ(-999999, grid.noData);
+		EXPECT_NEAR(42.001527777695408, grid.north.raw(), 1e-12);
+		EXPECT_NEAR(-70.001527778193349, grid.west.raw(), 1e-12);
+		EXPECT_DOUBLE_EQ(0, terrain.elevation(42.001527777695408_deg, -70.001527778193349_deg).value().height.raw());
+		EXPECT_EQ(terrain.elevation(42.001527777695408_deg, -70.0016_deg), std::unexpected(TerrainError::OutsideCoverage));
+		EXPECT_DOUBLE_EQ(0, terrain.elevation(42.001249999917619_deg, -69.998472222634945_deg).value().height.raw());
+		EXPECT_EQ(terrain.elevation(42.001249999917619_deg, -69.998194444856907_deg), std::unexpected(TerrainError::NoData));
+		EXPECT_EQ(terrain.elevation(42.001249999917619_deg, -69.998333333745926_deg), std::unexpected(TerrainError::NoData));
+		EXPECT_DOUBLE_EQ(-0.0051394100300967693,
+		                 terrain.elevation(41.984305555472609_deg, -69.984027778177079_deg).value().height.raw());
+		EXPECT_DOUBLE_EQ(6.3447914123535156,
+		                 terrain.elevation(41.971805555472194_deg, -70.001250000415311_deg).value().height.raw());
+		EXPECT_NEAR(8.988998696208, terrain.elevation(41.971597222138854_deg, -70.001180555970805_deg).value().height.raw(), 1e-8);
+	}
+#endif
 }
 #endif

@@ -1460,7 +1460,13 @@ the source runs. A provider can also identify `Ocean`, `WrongReference` or
 
 ## Supply another source
 
-For a local Copernicus DEM surface tile, enable the [GeoTIFF reader](docs/geotiff.md).
+Enable the [GeoTIFF reader](docs/geotiff.md) for local elevation tiles.
+For USGS seamless DEMs documented in NAD83 and NAVD88 metres, use
+`Terrain{USGS3DEP{"USGS_1_n42w070_20230117.tif"}}` with the same checked
+`elevation(latitude, longitude)` call. [Read the grid references](docs/geotiff.md#read-a-usgs-seamless-elevation-tile)
+before using an external position. A tile can leave the NAD83 realization unspecified.
+
+For a Copernicus DEM surface tile, select `CopernicusDEM`.
 
 ```cpp
 #include <geotiffterrain.h>

@@ -72,19 +72,21 @@ inline namespace coordinates
 		};
 	}
 
-	/// One or more aligned local north-up WGS84 grids. Declare the realization, vertical reference,
+	/// One or more aligned north-up geographic elevation grids. Declare the horizontal and vertical references,
 	/// surface and band units from the product specification, including when the TIFF omits them.
 	template<class Horizontal, class Vertical, TerrainSurface Surface>
-	    requires (std::same_as<Horizontal, horizontalDatums::WGS84_G1150> ||
-	              std::same_as<Horizontal, horizontalDatums::WGS84_G1674> ||
-	              std::same_as<Horizontal, horizontalDatums::WGS84_G2296>) &&
-	             (std::same_as<Vertical, ellipsoids::WGS84> || std::same_as<Vertical, geoids::EGM96> ||
-	              std::same_as<Vertical, geoids::EGM2008>)
+	    requires terrainDetail::nativeNAD83<Horizontal, Vertical> ||
+	             ((std::same_as<Horizontal, horizontalDatums::WGS84_G1150> ||
+	               std::same_as<Horizontal, horizontalDatums::WGS84_G1674> ||
+	               std::same_as<Horizontal, horizontalDatums::WGS84_G2296>) &&
+	              (std::same_as<Vertical, ellipsoids::WGS84> || std::same_as<Vertical, geoids::EGM96> ||
+	               std::same_as<Vertical, geoids::EGM2008>))
 	class GeoTIFF
 	{
 		using Reading = Elevation<Horizontal, Vertical, Surface>;
 		static constexpr int verticalEPSG = std::same_as<Vertical, geoids::EGM2008> ? 3855 :
-		                                    std::same_as<Vertical, geoids::EGM96> ? 5773 : 0;
+		                                    std::same_as<Vertical, geoids::EGM96> ? 5773 :
+		                                    std::same_as<Vertical, terrainReferences::NAVD88> ? 5703 : 0;
 
 	public:
 		explicit GeoTIFF(const std::filesystem::path& file, RasterUnit unit, std::optional<double> noData = {})
@@ -109,6 +111,18 @@ inline namespace coordinates
 
 	private:
 		std::shared_ptr<const terrainDetail::RasterSet> m_raster;
+	};
+
+	/// USGS seamless DEMs documented as geographic NAD83 with NAVD88 elevations in metres.
+	class USGS3DEP : public GeoTIFF<terrainReferences::NAD83, terrainReferences::NAVD88, TerrainSurface::Ground>
+	{
+	public:
+		explicit USGS3DEP(const std::filesystem::path& file)
+		    : GeoTIFF(file, RasterUnit::Meters)
+		{
+			if (grid().pointRegistered || !grid().noData)
+				throw TerrainException(TerrainError::WrongReference);
+		}
 	};
 
 	/// Copernicus GLO-30 and GLO-90 surface posts, including buildings and vegetation.

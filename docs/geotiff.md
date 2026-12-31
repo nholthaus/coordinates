@@ -35,6 +35,34 @@ ctest --test-dir build -C Release -R GeoTIFFTest --output-on-failure
 
 The option defaults to off. DTED and geoid tables are independent. An installed consumer uses `find_package(coordinates CONFIG REQUIRED)` and links `coordinates::coordinates`. Keep the GDAL runtime, GDAL data directory and PROJ database available when running the application. The tests generate local files in C++ and need no downloaded tiles.
 
+## Read a USGS seamless elevation tile
+
+For a [USGS 3DEP bare-earth DEM](https://data.usgs.gov/datacatalog/data/USGS%3A35f9c4d4-b113-4c8d-8691-47c428c29a5b), first check the tile metadata. Use `USGS3DEP` only for area pixels in geographic NAD83 with NAVD88 heights in metres and a declared no-data value. [Other USGS products](https://www.usgs.gov/faqs/what-projection-horizontal-datum-vertical-datum-and-resolution-a-usgs-digital-elevation-model) can have different projections or vertical references.
+
+```cpp
+const Terrain terrain{USGS3DEP{"USGS_1_n42w070_20230117.tif"}};
+const auto elevation = terrain.elevation(41.971597222138854_deg, -70.001180555970805_deg);
+```
+
+Here the caller supplies latitude and longitude in the tile's own grid. The [Cape Cod metadata](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/historical/n42w070/USGS_1_n42w070_20230117.xml) names NAD83 without a realization or coordinate epoch. The GeoTIFF records EPSG 4269. Neither identifies a transformation to the library's NAD83(2011). The native result carries `terrainReferences::NAD83` and `terrainReferences::NAVD88`. It accepts no typed site, infers no geoid correction and supports no clearance calculation. A conflicting embedded vertical CRS is rejected. A two-dimensional file relies on your check of its metadata.
+
+### Repeat the Cape Cod comparison
+
+Download the [original 17 January 2023 tile](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/historical/n42w070/USGS_1_n42w070_20230117.tif). Add `-DCOORDINATES_TEST_3DEP_FILE=/path/to/USGS_1_n42w070_20230117.tif` to the GeoTIFF configuration above. CMake checks the file hash. The optional test reads it in place. The USGS metadata identifies the public-domain source and its limitations. No tile is bundled.
+
+The independent comparison used libtiff to read the full-resolution 512 × 512 blocks directly. The 3,612 × 3,612 Float32 image has 64,800 fill samples of −999999 and 12,618,612 valid zeroes. Those zeroes can include flattened water. The coordinates use the tie point and pixel scales with a half-cell offset. Indices below start at zero in the northwest.
+
+| Row | Column | Native height in metres |
+| --- | --- | --- |
+| 0 | 0 | 0 |
+| 1 | 11 | 0 |
+| 1 | 12 | No data |
+| 62 | 63 | −0.0051394100300967693 |
+| 107 | 1, 2 | 6.3447914123535156, 2.9725291728973389 |
+| 108 | 1, 2 | 12.024473190307617, 4.5322723388671875 |
+
+The example above lies at row 107.75, column 1.25. Weighting the last four values by 3, 1, 9 and 3 respectively and dividing by 16 gives 8.988998696208 m above NAVD88. The test allows 10⁻⁸ m for arithmetic rounding. This measures reader agreement. It does not establish survey accuracy.
+
 ## Select a different product
 
 Declare the realization, vertical reference, surface and band units from the data provider. A geographic EPSG 4326 grid alone cannot establish these. For example, a bare-earth survey in G1674 with EGM96 heights in metres and a documented raw fill value of −9999 can be read as follows.
@@ -49,6 +77,8 @@ const auto height = terrain.elevation(40.5_deg, -75.5_deg);
 Omit the fill argument when the file declares its own no-data value or the provider specifies no sentinel. An explicit fill must agree with any declared value. Masked or missing samples return `NoData` before the band scale and offset are applied. Zero and negative heights remain valid unless flagged. `RasterUnit::Feet` means international feet. Results use metres. Inspect `source.grid()` for the path, registration, size, first sample, steps, unit, scale, offset and fill. Keep the product release and provenance with your input file.
 
 ## Cross a file boundary
+
+Use one file with `USGS3DEP`. Its seamless tiles can include overlapping margins. The generic multi-file reader requires disjoint aligned posts and never silently trims or resamples those margins.
 
 Pass neighbouring files from the same product together. For instance, two GLO-90 tiles at 71° N meet at the antimeridian. Their last and first posts are at 179.9975° E and 180° W. Sample halfway between them with the same `elevation` call.
 
@@ -67,7 +97,7 @@ To compare the antimeridian example with the two native edge columns, put the na
 
 ## Coverage and limits
 
-- Supply local, single-band, north-up geographic WGS84 rasters. The reader opens only the GTiff driver and takes georeferencing from the file. The supported horizontal realizations are G1150, G1674 and G2296. Use `ellipsoids::WGS84`, `geoids::EGM96` or `geoids::EGM2008` as the vertical reference. A declared 3D EPSG 4979 grid requires ellipsoidal metres. Compound CRS tags must agree with EGM96 or EGM2008 heights in metres.
+- Supply local, single-band, north-up geographic rasters. The reader opens only the GTiff driver and takes georeferencing from the file. For WGS84 the supported realizations are G1150, G1674 and G2296. Use `ellipsoids::WGS84`, `geoids::EGM96` or `geoids::EGM2008` as the vertical reference. A declared 3D EPSG 4979 grid requires ellipsoidal metres. The separate native NAD83 grid accepts only NAVD88. Compound CRS tags must match the declared horizontal and vertical references in metres.
 - Construction throws `TerrainException` for an unreadable or unsupported file. Missing horizontal CRS, projected or rotated grids, incompatible references and unit conflicts fail explicitly. The product name is a caller declaration. The reader cannot authenticate an individual dataset or infer a missing reference from a filename.
 - Bilinear sampling uses only the posts or pixel centres that contribute to the requested point. [GDAL normalizes both registrations](https://gdal.org/en/stable/development/rfc/rfc33_gtiff_pixelispoint.html) to a corner transform. Each query reads at most four samples at full resolution. Copies share synchronized datasets and GDAL manages the block cache.
 - A location outside the first and last sample centres returns `OutsideCoverage`. This includes the outer half-cell margins of area rasters. Copernicus COGs omit shared eastern and southern posts. Include the adjacent files for those posts. This reader does not extend a tile to the pole, identify ocean from an absent file or fetch data. A failed read returns `ReadFailure`.

@@ -45,8 +45,19 @@ inline namespace coordinates
 {
 	enum class TerrainSurface { Ground, TopSurface, Unspecified };
 
+	// Native grid coordinates carry no realization or transformation to another frame.
+	namespace terrainReferences
+	{
+		struct NAD83 {};
+		struct NAVD88 {};
+	}
+
 	namespace terrainDetail
 	{
+		template<class Horizontal, class Vertical>
+		concept nativeNAD83 = std::same_as<Horizontal, terrainReferences::NAD83> &&
+		                      std::same_as<Vertical, terrainReferences::NAVD88>;
+
 		// A dataset can name a vertical reference even in builds that omit its correction table.
 		template<class Vertical>
 		inline constexpr bool hasCorrection = is_vertical_datum<Vertical>
@@ -96,10 +107,11 @@ inline namespace coordinates
 
 	/// One referenced elevation. A geoid can be named even when its correction table is unavailable.
 	template<class Horizontal, class Vertical, TerrainSurface Surface>
-	    requires is_horizontal_datum<Horizontal> && (!is_datum<Horizontal>) &&
-	             (std::same_as<Vertical, typename Horizontal::reference_ellipsoid> ||
-	              (std::same_as<geoid_reference_ellipsoid_t<Vertical>, typename Horizontal::reference_ellipsoid> &&
-	               (is_geoid<Vertical> || std::same_as<typename Vertical::height_type, heights::Orthometric>)))
+	    requires terrainDetail::nativeNAD83<Horizontal, Vertical> ||
+	             (is_horizontal_datum<Horizontal> && (!is_datum<Horizontal>) &&
+	              (std::same_as<Vertical, typename Horizontal::reference_ellipsoid> ||
+	               (std::same_as<geoid_reference_ellipsoid_t<Vertical>, typename Horizontal::reference_ellipsoid> &&
+	                (is_geoid<Vertical> || std::same_as<typename Vertical::height_type, heights::Orthometric>))))
 	struct Elevation
 	{
 		using horizontal_datum   = Horizontal;
