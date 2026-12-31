@@ -21,7 +21,7 @@ if (NOT COORDINATES_ENABLE_DTED)
 endif()
 
 # Stage the existing examples' runtime tile beside each executable.
-set(_example_tile "${CMAKE_SOURCE_DIR}/test/resources/w115_n37.dt2")
+set(_example_tile "${PROJECT_SOURCE_DIR}/test/resources/w115_n37.dt2")
 foreach(name IN ITEMS sensorTerrainHit towerHorizonScan f35Attitude)
 	coordinates_add_example(${name})
 	if (EXISTS "${_example_tile}")

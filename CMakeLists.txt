@@ -39,8 +39,8 @@ include(FetchContent)
 # Options
 # ----------------------------
 
-option(COORDINATES_BUILD_TESTS     "Build coordinates tests"            ON)
-option(COORDINATES_BUILD_EXAMPLES  "Build coordinates examples"         ON)
+option(COORDINATES_BUILD_TESTS     "Build coordinates tests"            ${PROJECT_IS_TOP_LEVEL})
+option(COORDINATES_BUILD_EXAMPLES  "Build coordinates examples"         ${PROJECT_IS_TOP_LEVEL})
 option(COORDINATES_FETCH_DEPS      "Fetch dependencies if not found"    ON)
 option(COORDINATES_WARNINGS_AS_ERRORS "Treat compiler warnings as errors on this project's own targets" OFF)
 

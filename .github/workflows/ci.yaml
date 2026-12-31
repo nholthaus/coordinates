@@ -117,6 +117,15 @@ jobs:
         run: |
           ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
 
+      - name: Run the installed consumer with GeoTIFF
+        if: matrix.name == 'ubuntu-gcc' && matrix.config == 'Release'
+        run: |
+          cmake --install build --prefix "$PWD/_install"
+          cmake -S test/consumer -B consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build consumer-build --parallel
+          ./consumer-build/consumer
+
   # ---------------------------------------------------------------------------
   # AddressSanitizer + UndefinedBehaviorSanitizer build.
   #
@@ -309,6 +318,14 @@ jobs:
             -DUNITS_BUILD_DOCS=OFF
           cmake --build units-build --parallel
           cmake --install units-build --prefix "$PWD/_install"
+
+      - name: Build and run the consumer with Coordinates as a subdirectory
+        run: |
+          cmake -S test/consumer -B embedded -G Ninja \
+            -DCOORDINATES_TEST_SUBPROJECT=ON -DCOORDINATES_FETCH_DEPS=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build embedded --parallel
+          ./embedded/consumer
 
       - name: Configure and build coordinates
         shell: bash

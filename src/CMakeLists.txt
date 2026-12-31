@@ -110,21 +110,21 @@ target_sources(coordinates
 # Reusable rotation and map headers
 # ----------------------------
 set(LIB_HEADERS
-        "${CMAKE_SOURCE_DIR}/lib/geodesicdetail.h"
-        "${CMAKE_SOURCE_DIR}/lib/globeview.h"
-        "${CMAKE_SOURCE_DIR}/lib/mapcanvas.h"
-        "${CMAKE_SOURCE_DIR}/lib/mapprojection.h"
-        "${CMAKE_SOURCE_DIR}/lib/viewport.h"
-        "${CMAKE_SOURCE_DIR}/lib/rotationDetail.h"
-        "${CMAKE_SOURCE_DIR}/lib/quaternion.h"
-        "${CMAKE_SOURCE_DIR}/lib/rotation.h"
+        "${PROJECT_SOURCE_DIR}/lib/geodesicdetail.h"
+        "${PROJECT_SOURCE_DIR}/lib/globeview.h"
+        "${PROJECT_SOURCE_DIR}/lib/mapcanvas.h"
+        "${PROJECT_SOURCE_DIR}/lib/mapprojection.h"
+        "${PROJECT_SOURCE_DIR}/lib/viewport.h"
+        "${PROJECT_SOURCE_DIR}/lib/rotationDetail.h"
+        "${PROJECT_SOURCE_DIR}/lib/quaternion.h"
+        "${PROJECT_SOURCE_DIR}/lib/rotation.h"
 )
 
 target_sources(coordinates
         PUBLIC
         FILE_SET lib_headers
         TYPE HEADERS
-        BASE_DIRS "${CMAKE_SOURCE_DIR}/lib"
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/lib"
         FILES ${LIB_HEADERS}
 )
 
@@ -134,17 +134,17 @@ target_sources(coordinates
 # These must be installed or a consumer's #include <coordinates.h> fails to find them.
 # ----------------------------
 set(UTIL_HEADERS
-        "${CMAKE_SOURCE_DIR}/include/CAS.h"
-        "${CMAKE_SOURCE_DIR}/include/cache.h"
-        "${CMAKE_SOURCE_DIR}/include/concurrentQueue.h"
-        "${CMAKE_SOURCE_DIR}/include/interpolate.h"
+        "${PROJECT_SOURCE_DIR}/include/CAS.h"
+        "${PROJECT_SOURCE_DIR}/include/cache.h"
+        "${PROJECT_SOURCE_DIR}/include/concurrentQueue.h"
+        "${PROJECT_SOURCE_DIR}/include/interpolate.h"
 )
 
 target_sources(coordinates
         PUBLIC
         FILE_SET util_headers
         TYPE HEADERS
-        BASE_DIRS "${CMAKE_SOURCE_DIR}/include"
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/include"
         FILES ${UTIL_HEADERS}
 )
 
@@ -222,8 +222,8 @@ target_sources(coordinates PRIVATE ${_sources})
 target_include_directories(coordinates
         PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
-        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
-        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/lib>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/lib>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
