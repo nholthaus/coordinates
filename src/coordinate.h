@@ -195,7 +195,7 @@ inline namespace coordinates
 		/// re-projecting `point` into this frame leaves the anchor/date exactly as constructed.
 		template<traits::is_point SourcePoint, traits::is_point OriginPoint>
 		    requires(traits::is_local_frame<Frame>)
-		Coordinate(const SourcePoint& point, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
+		constexpr Coordinate(const SourcePoint& point, const OriginPoint& origin, years<> dateOfObservation = datum_type::epoch())
 		    : m_point{}
 		    , m_frameData(local_origin_type(origin).point(), dateOfObservation)
 		    , m_hasOrigin(true)
@@ -256,7 +256,7 @@ inline namespace coordinates
 		/// pipeline. Delegates to the converting assignment so the two share one implementation.
 		template<class P>
 		    requires(traits::is_point<P> && !std::same_as<std::remove_cvref_t<P>, Coordinate>)
-		Coordinate(const P& point)
+		constexpr Coordinate(const P& point)
 		    : Coordinate()
 		{
 			*this = point;
@@ -265,7 +265,7 @@ inline namespace coordinates
 		/// Converting assignment from any other point type: the single conversion implementation.
 		template<class P>
 		    requires(traits::is_point<P> && !std::same_as<std::remove_cvref_t<P>, Coordinate>)
-		Coordinate& operator=(const P& point)
+		constexpr Coordinate& operator=(const P& point)
 		{
 			return assignReprojecting(point);
 		}
@@ -275,7 +275,7 @@ inline namespace coordinates
 		/// the physical origin, expressed in the destination datum.
 		template<class P>
 		    requires(traits::is_point<P>)
-		Coordinate& assignReprojecting(const P& point)
+		constexpr Coordinate& assignReprojecting(const P& point)
 		{
 			if constexpr (traits::is_local_frame<Frame>)
 			{
@@ -306,7 +306,7 @@ inline namespace coordinates
 
 		/// Project into the selected origin and date without overwriting either one.
 		template<traits::is_point P>
-		void project(const P& point)
+		constexpr void project(const P& point)
 		{
 			using SourceFrame = typename traits::point_traits<P>::reference_frame;
 			using FastPath    = traits::convert_fast_path<SourceFrame, Frame>;

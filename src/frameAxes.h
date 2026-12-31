@@ -76,57 +76,26 @@ inline namespace coordinates
 		template<class Frame, typename T = double>
 		struct frame_axes;
 
-		/// ECEF: x / y / z, each a raw length in the frame's unit (defaults to meters).
-		template<class HorizontalDatum, typename T>
-		struct frame_axes<coordinateFrames::ECEFFrame<HorizontalDatum>, T>
+		/// Cartesian frames share a canonical length. A position's accessors retain its storage unit.
+		template<class Frame, typename T>
+		    requires is_cartesian_frame<Frame>
+		struct frame_axes<Frame, T>
 		{
-			static constexpr bool is_local = false;
+			static constexpr bool is_local = is_local_frame<Frame>;
 
 			template<std::size_t I>
 			using component = units::length::meters<T>;
 		};
 
-		/// Geodetic 3-D: latitude / longitude / altitude. Latitude and longitude are the tagged angle kinds;
-		/// altitude is the height kind the datum measures (`heights::kind_for<Datum>` -- ellipsoidal or
-		/// orthometric). Return types are datum-dependent, so the specialization takes the datum.
-		template<class Datum, typename T>
-		struct frame_axes<coordinateFrames::Geodetic3DFrame<Datum>, T>
+		/// The conversion edge and the accessor must assign exactly the same meaning to each slot.
+		template<class Frame, typename T>
+		    requires requires { typename Frame::axes::components; }
+		struct frame_axes<Frame, T>
 		{
-			static constexpr bool is_local = false;
+			static constexpr bool is_local = is_local_frame<Frame>;
 
 			template<std::size_t I>
-			using component = std::tuple_element_t<I, std::tuple<angles::Latitude, angles::Longitude, heights::kind_for<Datum>>>;
-		};
-
-		/// ENU: east / north / up, each a raw length.
-		template<class HorizontalDatum, typename T>
-		struct frame_axes<coordinateFrames::ENUFrame<HorizontalDatum>, T>
-		{
-			static constexpr bool is_local = true;
-
-			template<std::size_t I>
-			using component = units::length::meters<T>;
-		};
-
-		/// NED: north / east / down, each a raw length.
-		template<class HorizontalDatum, typename T>
-		struct frame_axes<coordinateFrames::NEDFrame<HorizontalDatum>, T>
-		{
-			static constexpr bool is_local = true;
-
-			template<std::size_t I>
-			using component = units::length::meters<T>;
-		};
-
-		/// AER: azimuth / elevation / range. Azimuth and elevation are the tagged angle kinds; range is a
-		/// straight-line distance (`ranges::Euclidean`).
-		template<class HorizontalDatum, typename T>
-		struct frame_axes<coordinateFrames::AERFrame<HorizontalDatum>, T>
-		{
-			static constexpr bool is_local = true;
-
-			template<std::size_t I>
-			using component = std::tuple_element_t<I, std::tuple<angles::Azimuth, angles::Elevation, ranges::Euclidean>>;
+			using component = std::tuple_element_t<I, typename Frame::axes::components>;
 		};
 
 		//	----------------------------------------------------------------------------
@@ -150,7 +119,7 @@ inline namespace coordinates
 		struct convert_fast_path<From, To>
 		{
 			static constexpr bool has_shortcut = true;
-			static typename To::tuple_type apply(const CartesianTuple& point) noexcept
+			static constexpr typename To::tuple_type apply(const CartesianTuple& point) noexcept
 			{
 				return coordinates::convert<From, To>(point);
 			}

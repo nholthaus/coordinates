@@ -35,13 +35,17 @@
 //------------------------
 
 #include <limits>
+#include <tuple>
 #include <type_traits>
 #include <units.h>
 #include <utility>
 
+#include "angles.h"
 #include "coordinate_traits.h"
 #include "datum.h"
+#include "heights.h"
 #include "horizontalDatum.h"
+#include "ranges.h"
 #include "vector3.h"
 
 inline namespace coordinates
@@ -76,6 +80,25 @@ inline namespace coordinates
 	// orientation tuples remain plain `std::tuple` -- they are heterogeneous (angle, angle, length), not vectors.
 	using SphericalTuple   = std::tuple<degrees<>, degrees<>, meters<>>;
 	using OrientationTuple = std::tuple<degrees<>, degrees<>, degrees<>>;
+
+	inline namespace traits
+	{
+		namespace detail
+		{
+			// The storage tuple is shared by geodetic and look angles. Name the axes at
+			// the frame edge, and require those same kinds when packing the result.
+			template<class First, class Second, class Length>
+			struct spherical_axes
+			{
+				using components = std::tuple<First, Second, Length>;
+
+				[[nodiscard]] static constexpr SphericalTuple point(First first, Second second, Length length)
+				{
+					return {first.template to<degrees<>>(), second.template to<degrees<>>(), length.template to<meters<>>()};
+				}
+			};
+		}
+	}
 
 	constexpr auto NULL_POINT       = CartesianTuple(0.0_m, 0.0_m, 0.0_m);
 	constexpr auto NULL_ORIGIN      = SphericalTuple(0.0_deg, 0.0_deg, 0.0_m);
@@ -279,6 +302,7 @@ inline namespace coordinates
 		template<class HorizontalDatum>
 		struct Geodetic2DFrame : frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>
 		{
+			using axes            = traits::detail::spherical_axes<angles::Latitude, angles::Longitude, heights::Ellipsoidal>;
 			using tuple_type      = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>::tuple_type;
 			using base_tuple_type = frameOfReference<HorizontalDatum, ECEFFrame<HorizontalDatum>, SphericalTuple>::base_frame_type::tuple_type;
 
@@ -296,9 +320,10 @@ inline namespace coordinates
 			template<class... Args>
 			static base_tuple_type convertToBaseFrame(const tuple_type& point, Args...)
 			{
-				auto phi(std::get<0>(point));       // latitude
-				auto lambda(std::get<1>(point));    // longitude
-				auto h(std::get<2>(point));         // height
+				const auto [latitude, longitude, height] = axes::components(point);
+				const auto phi    = latitude.to<degrees<>>();
+				const auto lambda = longitude.to<degrees<>>();
+				const auto h      = height.to<meters<>>();
 
 				auto a  = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::a();
 				auto e2 = traits::horizontal_datum_traits<HorizontalDatum>::reference_ellipsoid::e2();
@@ -354,7 +379,7 @@ inline namespace coordinates
 				const auto c = cos(phi);
 				const auto v = a / sqrt(1.0 - e2 * pow<2>(s));
 				const auto h = abs(s) > abs(c) ? Z / s - v * (1.0 - e2) : p / c - v;
-				return {phi, atan2(Y, X), h};
+				return axes::point(angles::Latitude{phi}, angles::Longitude{atan2(Y, X)}, h);
 			}
 
 		private:
@@ -400,32 +425,36 @@ inline namespace coordinates
 		template<class Datum>
 		struct Geodetic3DFrame : frameOfReference<Datum, Geodetic2DFrame<typename traits::datum_traits<Datum>::horizontal_datum>, SphericalTuple>
 		{
+			using axes = traits::detail::spherical_axes<angles::Latitude, angles::Longitude, heights::kind_for<Datum>>;
+			using base_axes = typename Geodetic2DFrame<typename traits::datum_traits<Datum>::horizontal_datum>::axes;
 			using tuple_type = frameOfReference<Datum, Geodetic2DFrame<typename traits::datum_traits<Datum>::horizontal_datum>, SphericalTuple>::tuple_type;
 			using base_tuple_type = frameOfReference<Datum, Geodetic2DFrame<typename traits::datum_traits<Datum>::horizontal_datum>, SphericalTuple>::
 			        base_frame_type::tuple_type;
 
 			template<class... Args>
-			static base_tuple_type convertToBaseFrame(const tuple_type& point, Args...)
+			static constexpr base_tuple_type convertToBaseFrame(const tuple_type& point, Args...)
 			{
-				auto phi(std::get<0>(point));       // latitude
-				auto lambda(std::get<1>(point));    // longitude
-				auto h(std::get<2>(point));         // height
-
-				h = convertToEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(phi, lambda, h).template to<meters<>>();
-
-				return base_tuple_type(phi, lambda, h);
+				if constexpr (std::same_as<axes, base_axes>)
+					return point;
+				else
+				{
+					const auto [lat, lon, height] = typename axes::components(point);
+					return base_axes::point(lat, lon, convertToEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(
+					        lat.template to<degrees<>>(), lon.template to<degrees<>>(), height));
+				}
 			}
 
 			template<class... Args>
-			static tuple_type convertFromBaseFrame(const base_tuple_type& point, Args...)
+			static constexpr tuple_type convertFromBaseFrame(const base_tuple_type& point, Args...)
 			{
-				auto phi(std::get<0>(point));       // latitude
-				auto lambda(std::get<1>(point));    // longitude
-				auto h(std::get<2>(point));         // height
-
-				h = convertFromEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(phi, lambda, h).template to<meters<>>();
-
-				return tuple_type(phi, lambda, h);
+				if constexpr (std::same_as<axes, base_axes>)
+					return point;
+				else
+				{
+					const auto [lat, lon, height] = typename base_axes::components(point);
+					return axes::point(lat, lon, convertFromEllipsoidHeight<typename datum_traits<Datum>::vertical_datum>(
+					        lat.template to<degrees<>>(), lon.template to<degrees<>>(), height));
+				}
 			}
 		};
 
@@ -536,6 +565,7 @@ inline namespace coordinates
 		template<class HorizontalDatum>
 		struct AERFrame : frameOfReference<HorizontalDatum, NEDFrame<HorizontalDatum>, SphericalTuple>
 		{
+			using axes            = traits::detail::spherical_axes<angles::Azimuth, angles::Elevation, ranges::Euclidean>;
 			using tuple_type      = SphericalTuple;
 			using base_tuple_type = typename NEDFrame<HorizontalDatum>::tuple_type;
 
@@ -545,9 +575,10 @@ inline namespace coordinates
 			{
 				// source: http://gis.stackexchange.com/questions/58923/calculate-view-angle/
 
-				auto azimuth   = std::get<0>(point);
-				auto elevation = std::get<1>(point) + 90_deg;
-				auto range     = std::get<2>(point);
+				const auto [az, el, distance] = axes::components(point);
+				const auto azimuth   = az.to<degrees<>>();
+				const auto elevation = el.to<degrees<>>() + 90_deg;
+				const auto range     = distance.to<meters<>>();
 
 				// find the local NED cartesian coordinates
 				auto n = range * cos(azimuth) * sin(elevation);
@@ -571,7 +602,7 @@ inline namespace coordinates
 				if (azimuth < 0_deg)
 					azimuth += 360_deg;
 				// Retain small horizontal offsets even when down / range rounds to +/-1.
-				return {azimuth, degrees<>(atan2(-down, horizontal)), range};
+				return axes::point(azimuth, angles::Elevation{atan2(-down, horizontal)}, range);
 			}
 		};
 	}    // namespace coordinateFrames
@@ -1035,12 +1066,12 @@ inline namespace coordinates
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
 	    requires(traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
-	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p)
+	constexpr frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, FrameDataFrom{}, FrameDataTo{}); }
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>
 	    requires(std::is_constructible_v<FrameDataTo, FrameDataFrom> && traits::accepts_conversion_data<FrameFrom, FrameDataFrom> && traits::accepts_conversion_data<FrameTo, FrameDataTo>)
-	frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom)
+	constexpr frame_traits<FrameTo>::tuple_type convert(const typename frame_traits<FrameFrom>::tuple_type& p, const FrameDataFrom& frameDataFrom)
 	{ return convert<FrameFrom, FrameTo, FrameDataFrom, FrameDataTo>(p, frameDataFrom, FrameDataTo(frameDataFrom)); }
 
 	// A direct edge with its own metadata only needs that one input.
@@ -1077,7 +1108,7 @@ inline namespace coordinates
 	             (!std::same_as<std::tuple<A, B, H>, SphericalTuple>) &&
 	             std::convertible_to<const std::tuple<A, B, H>&, SphericalTuple> &&
 	             requires(const SphericalTuple& p, const Data&... data) { convert<FrameFrom, FrameTo, Metadata...>(p, data...); }
-	frame_traits<FrameTo>::tuple_type convert(const std::tuple<A, B, H>& point, const Data&... data)
+	constexpr frame_traits<FrameTo>::tuple_type convert(const std::tuple<A, B, H>& point, const Data&... data)
 	{
 		return convert<FrameFrom, FrameTo, Metadata...>(dispatchers::sphericalComponents(point), data...);
 	}

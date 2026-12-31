@@ -265,7 +265,7 @@ inline namespace coordinates
 	//----------------------------------
 
 	template<is_point PointFrom, is_point PointTo>
-	void convert(const PointFrom& pointFrom, PointTo& pointTo)
+	constexpr void convert(const PointFrom& pointFrom, PointTo& pointTo)
 	{
 		using FrameFrom = point_traits<PointFrom>::reference_frame;
 		using FrameTo   = point_traits<PointTo>::reference_frame;
