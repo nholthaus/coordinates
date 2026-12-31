@@ -12,7 +12,7 @@ Coordinates builds on the `units` library to enforce dimensional correctness and
 
 Optional Digital Terrain Elevation Data (DTED) support enables terrain-aware elevation queries and line-of-sight (LOS) analysis, including Earth curvature and terrain masking, without imposing additional dependencies on users who do not require these capabilities.
 
-[Map projections and geographic files](docs/maps.md) covers drawing coastlines, overlaying tracks, and printing vector maps. [Drawing a globe](docs/globe.md) shows how to place these layers on a rotating ellipsoid and replay a timed path.
+[Map projections and geographic files](docs/maps.md) covers [terrain contours](docs/maps.md#draw-contours-coastlines-and-tracks), coastlines, tracks and printable vector maps. [Drawing a globe](docs/globe.md) shows how to place geographic layers on a rotating ellipsoid and replay a timed path.
 
 ---
 

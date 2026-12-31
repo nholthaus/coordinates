@@ -91,6 +91,7 @@
 #include <view.h>
 #include <wireframe.h>
 #include <hillshadeCanvas.h>
+#include <contours.h>
 
 #if defined(COORDINATES_ENABLE_LOS) && COORDINATES_ENABLE_LOS
 #include <lineOfSight.h>

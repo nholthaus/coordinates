@@ -7,6 +7,16 @@ int main()
     using namespace coordinates;
     using namespace units::literals;
 
+    // Contours work from an in-memory grid even without terrain file readers.
+    const ElevationGrid grid(2, 2, [](int x, int) { return (2 * x - 1) * 1_m; });
+    int crossings = 0;
+    grid.contours(2_m, [&](const ContourSegment& line) {
+        if (line.level == 0_m && line.a.x == 0.5 && line.b.x == 0.5)
+            ++crossings;
+    });
+    if (crossings != 1)
+        return 1;
+
     const LLA site(42_deg, -71_deg, 23_m, 2024.5_yr);
     const ECEF ecef = site;
     if (ecef.date() != site.date())
