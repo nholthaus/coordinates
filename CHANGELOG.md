@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Contours](docs/maps.md#draw-contours-coastlines-and-tracks) for sampled elevations and terrain tiles (#37).
+- [GeoTIFF readers](docs/geotiff.md) interpolate across aligned files (#28), convert EGM2008
+  heights with a local model (#29) and read USGS 3DEP elevations in their native references (#30).
+
 ### Changed
+
+- Algebraic local conversions can run at compile time. Converting a local point with an inherited
+  origin avoids a redundant origin comparison. Tuples and structured bindings remain compatible (#27).
+- Rebuild clients using the optional GeoTIFF reader to pick up the new reader layout.
 
 - Local velocity constructors inherit the supplied site's date when omitted.
   Transport rate rejects missing anchors, mismatched axes and conflicting
