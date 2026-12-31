@@ -90,6 +90,8 @@ add_custom_command(TARGET coordTest POST_BUILD
 )
 
 include(GoogleTest)
+# Allow a cold Debug executable time to list tests on a busy runner.
 gtest_discover_tests(coordTest
+        DISCOVERY_TIMEOUT 30
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:coordTest>"
 )
