@@ -20,7 +20,7 @@ inline namespace coordinates
 	{
 		namespace
 		{
-			void checkReference(GDALDatasetH dataset, int verticalEPSG, RasterUnit unit)
+			void checkReference(GDALDatasetH dataset, int verticalEPSG, RasterUnit unit, RasterRole role)
 			{
 				const auto srs = GDALGetSpatialRef(dataset);
 				if (!srs || OSRIsProjected(srs))
@@ -35,6 +35,18 @@ inline namespace coordinates
 				// Only the native NAD83 grid type accepts 4269. Its vertical reference
 				// is supplied by the product metadata when the TIFF is 2D.
 				const auto horizontal = verticalEPSG == 5703 ? "4269" : "4326";
+				const auto type = GDALGetMetadataItem(dataset, "TYPE", nullptr);
+				if (role == RasterRole::EGM2008Offset)
+				{
+					const auto target = GDALGetMetadataItem(dataset, "target_crs_epsg_code", nullptr);
+					if (!hasCode(nullptr, "4979") || !target || std::string_view(target) != "3855" ||
+					    !type || std::string_view(type) != "VERTICAL_OFFSET_GEOGRAPHIC_TO_VERTICAL")
+						throw TerrainException(TerrainError::WrongReference);
+					return;
+				}
+				// An undulation grid contains offsets, never surface elevations.
+				if (type && std::string_view(type) == "VERTICAL_OFFSET_GEOGRAPHIC_TO_VERTICAL")
+					throw TerrainException(TerrainError::WrongReference);
 				if (OSRIsCompound(srs))
 				{
 					if (!hasCode("GEOGCS", horizontal) || !verticalEPSG || unit != RasterUnit::Meters ||
@@ -82,7 +94,8 @@ inline namespace coordinates
 			GeoTIFFGrid grid{};
 			mutable std::mutex mutex;
 
-			Dataset(const std::filesystem::path& file, int verticalEPSG, RasterUnit unit, std::optional<double> noData)
+			Dataset(const std::filesystem::path& file, int verticalEPSG, RasterUnit unit, std::optional<double> noData,
+			        RasterRole role = RasterRole::Elevation)
 			{
 				std::error_code error;
 				if (!std::filesystem::is_regular_file(file, error))
@@ -101,7 +114,7 @@ inline namespace coordinates
 				                        drivers, options, nullptr));
 				if (!handle || GDALGetRasterCount(handle.get()) != 1)
 					throw TerrainException(TerrainError::ReadFailure);
-				checkReference(handle.get(), verticalEPSG, unit);
+				checkReference(handle.get(), verticalEPSG, unit, role);
 
 				double transform[6]{};
 				const auto registration = GDALGetMetadataItem(handle.get(), "AREA_OR_POINT", nullptr);
@@ -140,6 +153,14 @@ inline namespace coordinates
 				}
 				const double scale = GDALGetRasterScale(band, nullptr);
 				const double offset = GDALGetRasterOffset(band, nullptr);
+				if (role == RasterRole::EGM2008Offset &&
+				    (!pointRegistered || columns != 8640 || rows != 4321 ||
+				     std::abs(west + 180) > epsilon || std::abs(north - 90) > epsilon ||
+				     std::abs(dx - 1. / 24) > epsilon || std::abs(dy - 1. / 24) > epsilon ||
+				     type != GDT_Float32 || scale != 1 || offset != 0 ||
+				     std::string_view(GDALGetDescription(band)) != "geoid_undulation" ||
+				     std::string_view(GDALGetRasterUnitType(band)).empty()))
+					throw TerrainException(TerrainError::WrongReference);
 				if (!std::isfinite(scale) || !std::isfinite(offset))
 					throw TerrainException(TerrainError::ReadFailure);
 				if (!(GDALGetMaskFlags(band) & GMF_ALL_VALID))
@@ -155,6 +176,9 @@ inline namespace coordinates
 
 		Raster::Raster(const std::filesystem::path& file, int verticalEPSG, RasterUnit unit, std::optional<double> noData)
 		    : m_dataset(std::make_shared<Dataset>(file, verticalEPSG, unit, noData)) {}
+
+		Raster::Raster(const std::filesystem::path& file, RasterRole role)
+		    : m_dataset(std::make_shared<Dataset>(file, 3855, RasterUnit::Meters, std::nullopt, role)) {}
 
 		const GeoTIFFGrid& Raster::grid() const noexcept { return m_dataset->grid; }
 
@@ -293,5 +317,51 @@ inline namespace coordinates
 				}
 			return meters<>(interpolate(samples, width, height, x - col, y - row));
 		}
+	}
+
+	TerrainResult<meters<>> geoids::EGM2008::undulation(angles::Latitude lat, angles::Longitude lon) const
+	{
+		if (!(lat.raw() >= -90 && lat.raw() <= 90 && lon.raw() >= -180 && lon.raw() <= 180))
+			return std::unexpected(TerrainError::InvalidLocation);
+		if (!m_grid)
+			return std::unexpected(TerrainError::ConversionUnavailable);
+
+		// The global grid has one post at the antimeridian. Interpolate the final
+		// interval to the first column, without extrapolating any regional DEM.
+		if (lon.raw() == 180)
+			lon = angles::Longitude(-180_deg);
+		const double step = m_grid->grid().longitudeStep.value();
+		const double east = 180 - step;
+		if (lon.raw() <= east)
+			return m_grid->sample(lat, lon);
+		const auto last = m_grid->sample(lat, angles::Longitude(degrees<>(east)));
+		if (!last)
+			return std::unexpected(last.error());
+		const auto first = m_grid->sample(lat, angles::Longitude(-180_deg));
+		if (!first)
+			return std::unexpected(first.error());
+		return meters<>(std::lerp(last->value(), first->value(), (lon.raw() - east) / step));
+	}
+
+	TerrainResult<heights::Ellipsoidal> geoids::EGM2008::ellipsoidal(
+	    angles::Latitude lat, angles::Longitude lon, heights::Orthometric height) const
+	{
+		const auto n = undulation(lat, lon);
+		if (!n)
+			return std::unexpected(n.error());
+		if (!std::isfinite(height.raw()))
+			return std::unexpected(TerrainError::InvalidLocation);
+		return heights::Ellipsoidal(height.to<meters<>>() + *n);
+	}
+
+	TerrainResult<heights::Orthometric> geoids::EGM2008::orthometric(
+	    angles::Latitude lat, angles::Longitude lon, heights::Ellipsoidal height) const
+	{
+		const auto n = undulation(lat, lon);
+		if (!n)
+			return std::unexpected(n.error());
+		if (!std::isfinite(height.raw()))
+			return std::unexpected(TerrainError::InvalidLocation);
+		return heights::Orthometric(height.to<meters<>>() - *n);
 	}
 }

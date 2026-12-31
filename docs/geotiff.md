@@ -19,9 +19,28 @@ int main()
 }
 ```
 
-This is the northwest sample of a Tasmania tile. The [product specification](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM) gives WGS84 G1150 horizontal coordinates and EGM2008 heights in metres. Buildings and vegetation can contribute to the surface. The type excludes bare-ground clearance. A conversion that needs an EGM2008 undulation returns `TerrainError::ConversionUnavailable`.
+This is the northwest sample of a Tasmania tile. The [product specification](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM) gives WGS84 G1150 horizontal coordinates and EGM2008 heights in metres. Buildings and vegetation can contribute to the surface. The type excludes bare-ground clearance. To change height references, supply the [matching model](#convert-between-egm2008-and-wgs84-heights).
 
 Latitude and longitude must already be in the grid frame. For a typed site use `PositionGeodetic<Datum<horizontalDatums::WGS84_G1150>>`. The coordinate type checks the realization and ignores the site altitude for a terrain query. [EPSG operation 7670](https://epsg.io/7670) defines the zero tie between G1150 and ITRF2000 at epoch 2001.0.
+
+## Convert between EGM2008 and WGS84 heights
+
+Keep a local copy of the [PROJ EGM2008 grid](https://cdn.proj.org/us_nga_egm08_25.tif) and pass it once to `geoids::EGM2008`. The library opens the local file through GDAL and reads only the needed blocks. No model download or network access is required at runtime.
+
+```cpp
+const geoids::EGM2008 model{"us_nga_egm08_25.tif"};
+const auto surface = terrain.elevation(-42_deg, 147_deg, model);
+const auto h = model.ellipsoidal(37_deg, -119_deg, heights::Orthometric(100_m));
+const auto H = model.orthometric(37_deg, -119_deg, heights::Ellipsoidal(100_m));
+```
+
+At 37° N, 119° W the undulation is about −26.15 m. A height of 100 m above EGM2008 becomes 73.85 m above the ellipsoid. In the opposite direction 100 m above the ellipsoid becomes 126.15 m above EGM2008. Use `model.undulation(lat, lon)` for the signed separation itself. Each call returns a checked result. The terrain overload keeps the source's horizontal realization and surface type, so a canopy is still a canopy. Supplying a different vertical model is a compile-time error.
+
+The [PROJ distribution notes](https://cdn.proj.org/us_nga_README.txt) identify this as a public-domain grid derived from NGA's EGM2008 model using GeographicLib. It contains 8,640 × 4,321 point samples at 2.5 arc minutes, with WGS84 ellipsoidal input (EPSG 4979), EGM2008 height output (EPSG 3855) and undulations in metres. Bilinear interpolation joins the last longitude to the first. The poles are included. The grid is a separate input and is not bundled. Verify your file against the tested SHA-256 `4191d471eefebf24091b56dbc604353cb3b8cf8cc70e448bb9ae56a272bef17a` to reproduce these tests.
+
+A default-constructed model returns `ConversionUnavailable`. Opening an unreadable file throws `TerrainException`. A conflicting reference, registration, grid geometry or measurement band is rejected. A missing post returns `NoData`. A failed terrain lookup keeps its error. The reader checks metadata, not the authenticity of a file. It never substitutes EGM96 or silently assumes zero undulation.
+
+For the optional real-grid checks add `-DCOORDINATES_TEST_EGM2008_FILE=/path/to/us_nga_egm08_25.tif` to the GeoTIFF configuration and run `ctest --test-dir build -C Release -R EGM2008 --output-on-failure`. The [NGA harmonic checks](geoid-models-audit.md) test the sign and magnitude of both conversions. A separate PROJ calculation checks interpolation on the same input grid. Agreement with that calculation measures implementation consistency.
 
 ## Enable the reader
 

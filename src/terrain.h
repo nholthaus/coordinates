@@ -168,6 +168,22 @@ inline namespace coordinates
 			return result;
 		}
 
+		/// A supplied undulation grid must match this source's vertical reference.
+		/// Changing height reference preserves both the horizontal frame and the surface.
+		template<class Model>
+		    requires std::same_as<Model, typename elevation_type::vertical_reference> &&
+		             requires(const Model& model, angles::Latitude lat, angles::Longitude lon, heights::Orthometric h) {
+			             { model.ellipsoidal(lat, lon, h) } -> std::same_as<TerrainResult<heights::Ellipsoidal>>;
+		             }
+		[[nodiscard]] auto elevation(angles::Latitude lat, angles::Longitude lon, const Model& model) const
+		{
+			using Reading = Elevation<typename elevation_type::horizontal_datum, typename Model::reference_ellipsoid,
+			                          elevation_type::surface>;
+			return elevation(lat, lon).and_then([&](const auto& point) {
+				return model.ellipsoidal(lat, lon, point.height).transform([](auto h) { return Reading{h}; });
+			});
+		}
+
 		/// Accept a geodetic point or an inverse projection in the same horizontal frame. Ignore altitude.
 		template<class Location>
 		    requires std::same_as<ecef_horizontal_datum_t<typename Location::datum_type>, typename elevation_type::horizontal_datum> &&

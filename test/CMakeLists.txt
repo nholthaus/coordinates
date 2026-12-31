@@ -47,6 +47,14 @@ if (COORDINATES_TEST_EGM96_FILE)
 endif()
 
 if (COORDINATES_ENABLE_GEOTIFF)
+    set(COORDINATES_TEST_EGM2008_FILE "" CACHE FILEPATH "Optional local PROJ us_nga_egm08_25.tif")
+    if (COORDINATES_TEST_EGM2008_FILE)
+        if (NOT EXISTS "${COORDINATES_TEST_EGM2008_FILE}")
+            message(FATAL_ERROR "COORDINATES_TEST_EGM2008_FILE must point to us_nga_egm08_25.tif")
+        endif()
+        set_source_files_properties(suites/egm2008test.cpp PROPERTIES
+            COMPILE_DEFINITIONS "COORDINATES_TEST_EGM2008_FILE=\"${COORDINATES_TEST_EGM2008_FILE}\"")
+    endif()
     # Write small deterministic fixtures through the same installed GDAL package.
     target_link_libraries(coordTest PRIVATE GDAL::GDAL)
     set(COORDINATES_TEST_COPERNICUS_DIR "" CACHE PATH "Optional GLO-90 N71 E179 and W180 tiles for the antimeridian test")

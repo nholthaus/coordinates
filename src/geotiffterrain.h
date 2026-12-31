@@ -12,16 +12,6 @@
 
 inline namespace coordinates
 {
-	namespace geoids
-	{
-		/// Native EGM2008 heights only. This tag supplies no undulation model.
-		struct EGM2008
-		{
-			using reference_ellipsoid = ellipsoids::WGS84;
-			using height_type = heights::Orthometric;
-		};
-	}
-
 	enum class RasterUnit { Meters, Feet };
 
 	/// The first sample is the northwest post or pixel centre. Both steps are positive.
@@ -40,10 +30,13 @@ inline namespace coordinates
 
 	namespace terrainDetail
 	{
+		enum class RasterRole { Elevation, EGM2008Offset };
+
 		class Raster
 		{
 		public:
 			Raster(const std::filesystem::path& file, int verticalEPSG, RasterUnit unit, std::optional<double> noData);
+			Raster(const std::filesystem::path& file, RasterRole role);
 			[[nodiscard]] const GeoTIFFGrid& grid() const noexcept;
 			[[nodiscard]] TerrainResult<meters<>> sample(angles::Latitude lat, angles::Longitude lon) const;
 
@@ -69,6 +62,31 @@ inline namespace coordinates
 			};
 			std::vector<Tile> m_tiles;
 			double m_west, m_north, m_period = 0;
+		};
+	}
+
+	namespace geoids
+	{
+		/// EGM2008 heights remain usable without a grid. Supply the local PROJ
+		/// us_nga_egm08_25.tif file for conversions to and from WGS84.
+		class EGM2008
+		{
+		public:
+			using reference_ellipsoid = ellipsoids::WGS84;
+			using height_type = heights::Orthometric;
+
+			EGM2008() = default;
+			explicit EGM2008(const std::filesystem::path& file)
+			    : m_grid(std::in_place, file, terrainDetail::RasterRole::EGM2008Offset) {}
+
+			[[nodiscard]] TerrainResult<meters<>> undulation(angles::Latitude lat, angles::Longitude lon) const;
+			[[nodiscard]] TerrainResult<heights::Ellipsoidal> ellipsoidal(
+			    angles::Latitude lat, angles::Longitude lon, heights::Orthometric height) const;
+			[[nodiscard]] TerrainResult<heights::Orthometric> orthometric(
+			    angles::Latitude lat, angles::Longitude lon, heights::Ellipsoidal height) const;
+
+		private:
+			std::optional<terrainDetail::Raster> m_grid;
 		};
 	}
 
