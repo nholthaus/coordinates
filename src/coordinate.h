@@ -293,9 +293,12 @@ inline namespace coordinates
 					setFrameData(std::move(data));
 					if constexpr (traits::is_local_frame<SourceFrame> && requires { point.hasOrigin(); })
 						m_hasOrigin = point.hasOrigin();
+
+					// A copied origin in the same datum needs no runtime comparison.
+					project<std::same_as<SourceDatum, datum_type>>(point);
+					return *this;
 				}
-				else
-					m_frameData.date = point.frameData().date;
+				m_frameData.date = point.frameData().date;
 			}
 			else
 				m_frameData = point.frameData();
@@ -305,14 +308,14 @@ inline namespace coordinates
 		}
 
 		/// Project into the selected origin and date without overwriting either one.
-		template<traits::is_point P>
+		template<bool Inherited = false, traits::is_point P>
 		constexpr void project(const P& point)
 		{
 			using SourceFrame = typename traits::point_traits<P>::reference_frame;
 			using FastPath    = traits::convert_fast_path<SourceFrame, Frame>;
 			if constexpr (traits::is_local_frame<Frame> && FastPath::has_shortcut)
 			{
-				if (point.frameData().origin == m_frameData.origin)
+				if (Inherited || point.frameData().origin == m_frameData.origin)
 				{
 					const auto [x, y, z] = FastPath::apply(point.point());
 					setPoint(x, y, z);

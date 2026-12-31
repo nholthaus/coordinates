@@ -1023,6 +1023,13 @@ inline namespace coordinates
 			using NextFrameTo = typename frame_traits<FrameTo>::base_frame_type;
 			return FrameTo::convertFromBaseFrame(convertFromBase<FrameFrom, NextFrameTo>(p, f), f);
 		};
+
+		/// Walk the graph once the common frame has been established.
+		template<class From, class Through, class To, class FromData, class ToData>
+		constexpr auto convertVia(const typename frame_traits<From>::tuple_type& point, const FromData& from, const ToData& to)
+		{
+			return convertFromBase<Through, To>(convertToBase<From, Through>(point, from), to);
+		}
 	}    // namespace dispatchers
 
 	//----------------------------------
@@ -1054,14 +1061,11 @@ inline namespace coordinates
 			{
 				using Datum = typename frame_traits<IntermediateFrame>::datum_type;
 				using Ecef  = coordinateFrames::ECEFFrame<ecef_horizontal_datum_t<Datum>>;
-				const auto xyz = dispatchers::convertToBase<FrameFrom, Ecef>(p, frameDataFrom);
-				return dispatchers::convertFromBase<Ecef, FrameTo>(xyz, frameDataTo);
+				return dispatchers::convertVia<FrameFrom, Ecef, FrameTo>(p, frameDataFrom, frameDataTo);
 			}
 		}
 
-		auto toIntermediate = dispatchers::convertToBase<FrameFrom, IntermediateFrame>(p, frameDataFrom);
-
-		return dispatchers::convertFromBase<IntermediateFrame, FrameTo>(toIntermediate, frameDataTo);
+		return dispatchers::convertVia<FrameFrom, IntermediateFrame, FrameTo>(p, frameDataFrom, frameDataTo);
 	}
 
 	template<is_frame_of_reference FrameFrom, is_frame_of_reference FrameTo, class FrameDataFrom = FrameData, class FrameDataTo = FrameData>

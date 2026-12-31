@@ -121,7 +121,9 @@ inline namespace coordinates
 			static constexpr bool has_shortcut = true;
 			static constexpr typename To::tuple_type apply(const CartesianTuple& point) noexcept
 			{
-				return coordinates::convert<From, To>(point);
+				using Common = typename least_common_ancestor<From, To>::type;
+				constexpr FrameData origin{};
+				return dispatchers::convertVia<From, Common, To>(point, origin, origin);
 			}
 		};
 	}    // namespace traits
