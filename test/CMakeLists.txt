@@ -26,7 +26,7 @@ add_executable(coordTest
 target_compile_features(coordTest PRIVATE cxx_std_23)
 set_target_properties(coordTest PROPERTIES
         CXX_EXTENSIONS OFF
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/unitTests"
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin/unitTests"
 )
 
 target_link_libraries(coordTest PRIVATE

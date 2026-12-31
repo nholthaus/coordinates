@@ -18,7 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Algebraic local conversions can run at compile time. Converting a local point with an inherited
   origin avoids a redundant origin comparison. Tuples and structured bindings remain compatible (#27).
 - Rebuild clients using the optional GeoTIFF reader to pick up the new reader layout.
-
 - Local velocity constructors inherit the supplied site's date when omitted.
   Transport rate rejects missing anchors, mismatched axes and conflicting
   dates (#33). Pass the site as the fourth constructor argument.
@@ -29,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inverse distances and bearings near terrestrial antipodes now stay on the
   ellipsoid. The same solver supplies globe distances (#35). Existing route
   and projection limits still apply.
+
+### Fixed
+
+- When using `add_subdirectory`, Coordinates finds its own headers and terrain
+  examples under its checkout. Its tests and examples now default to off in
+  a parent build.
 
 ## [2.0.0]
 

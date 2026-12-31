@@ -49,9 +49,11 @@ distinguish latitude from longitude even though both use degrees.
 - **Language standard:** C++23
 - **CMake:** 3.28 or newer
 - **Required dependency:** `units` 3.6.1
-- **Optional runtime data:** DTED elevation tiles
+- **Optional runtime data:** DTED tiles, [GeoTIFF grids and local height models](docs/geotiff.md)
 
-If `units` is not found on the system, CMake will fetch and build `units` 3.6.1 automatically (this is on by default via `COORDINATES_FETCH_DEPS`).
+When building Coordinates from source, CMake can fetch `units` 3.6.1 if it is missing
+(`COORDINATES_FETCH_DEPS` defaults to on). When using an installed package, CMake
+needs to find `units` and any enabled dependencies, such as GDAL, on your package search path.
 
 ### Example: Dependency Resolution
 
@@ -64,6 +66,20 @@ target_link_libraries(my_target
 ```
 
 The `units` dependency is propagated transitively.
+
+### Building as part of your application
+
+If the Coordinates checkout is in `external/coordinates` under your application,
+add the following lines after declaring your application target.
+
+```cmake
+add_subdirectory(external/coordinates)
+target_link_libraries(my_target PRIVATE coordinates::coordinates)
+```
+
+This builds the library with your application. Tests and examples default to off
+when Coordinates is a subproject. Enable them with `COORDINATES_BUILD_TESTS`
+and `COORDINATES_BUILD_EXAMPLES` when needed.
 
 ---
 
@@ -158,10 +174,14 @@ relative positions or rays. The new checks require additional state.
 - Pass the site as the fourth argument when constructing a local velocity.
   An omitted date now inherits the site's date. A component-only vector still
   works for algebra. [Transport rate](#motion-and-routes) requires an anchor.
-- Use `auto` or `Body::observer_position` for `sensor.position(vehicle)`, where
-  `Body` is your entity type. Subtracting two readings in the same observation
+- Replace an explicit `Coordinate<Body::observer_frame, CartesianTuple>` return
+  or variable type with `Body::observer_position` for `sensor.position(vehicle)`,
+  where `Body` is your entity type. A local variable declared with `auto` already
+  keeps the observation. Subtracting two readings in the same observation
   gives a displacement vector. To compare readings from different vehicles,
   query both in Earth-fixed axes or relative to one vehicle.
+- Obtain a relative ray with `sensor.ray(vehicle)`. A default constructor or
+  a bare pose cannot supply the observer identity required by a relative ray.
 - [Near-antipodal routes](docs/navigation.md#when-the-distance-model-matters)
   on Earth now use the ellipsoid. Stored distances and bearings from a former
   spherical approximation may change substantially.
@@ -527,9 +547,7 @@ It must be explicitly created with observer context.
 
 ## Body-relative positions
 
-A position expressed relative to a moving, rotating body — a sensor at a fixed offset on an aircraft, in
-the vehicle's own axes — is not a distinct coordinate type. It is modelled by the frame graph and the
-rigid-transform types:
+A fixed mount, a changing pose and a reading relative to another vehicle carry different information.
 
 - **`BodyFrame<Parent, Transform>`** — a Cartesian frame rigidly attached to a parent at a **compile-time**
   offset and orientation (a static mounting). A body-local point converts through the frame graph to NED,
@@ -540,6 +558,9 @@ rigid-transform types:
   type — e.g. an `ECEF` sensor location); `rotateDirection` carries a body-axis boresight into the parent
   frame as the body slews; `Pose::from<Mount>()` lifts a fixed `BodyTransform` mount so it composes onto a
   live vehicle pose (`sensorPose = vehiclePose * Pose::from<Mount>()`).
+- **`Entity::observer_position`** keeps the observer, pose and date of a relative
+  reading. For example, `sensor.position(aircraft)` measures a local offset.
+  `sensor.position()` gives the Earth-fixed position.
 
 ```cpp
 // The aircraft owns the mount and supplies its position and date.
