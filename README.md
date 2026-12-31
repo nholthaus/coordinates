@@ -1460,7 +1460,13 @@ the source runs. A provider can also identify `Ocean`, `WrongReference` or
 
 ## Supply another source
 
-For a local Copernicus DEM surface tile, enable the [GeoTIFF reader](docs/geotiff.md).
+Enable the [GeoTIFF reader](docs/geotiff.md) for local elevation tiles.
+For USGS seamless DEMs documented in NAD83 and NAVD88 metres, use
+`Terrain{USGS3DEP{"USGS_1_n42w070_20230117.tif"}}` with the same checked
+`elevation(latitude, longitude)` call. [Read the grid references](docs/geotiff.md#read-a-usgs-seamless-elevation-tile)
+before using an external position. A tile can leave the NAD83 realization unspecified.
+
+For a Copernicus DEM surface tile, select `CopernicusDEM`.
 
 ```cpp
 #include <geotiffterrain.h>
@@ -1469,7 +1475,16 @@ const auto surface = terrain.elevation(-42_deg, 147_deg);
 ```
 
 The result retains its EGM2008 height reference. The surface can include trees and buildings.
-Each reader samples one file and reports positions outside its sample centres.
+For the height above the WGS84 ellipsoid, pass a [local undulation grid](docs/geotiff.md#convert-between-egm2008-and-wgs84-heights).
+
+```cpp
+const geoids::EGM2008 model{"us_nga_egm08_25.tif"};
+const auto height = terrain.elevation(-42_deg, 147_deg, model);
+```
+
+Use `terrain.elevation(site, model)` with a position in the grid's horizontal frame.
+Pass [adjacent tiles](docs/geotiff.md#cross-a-file-boundary) together to interpolate across a seam.
+An absent neighbour returns `OutsideCoverage` when its samples are needed.
 
 Include `<terrain.h>` for the source interface. It works with DTED disabled.
 Implement one const `sample` function. Select the horizontal datum, the vertical

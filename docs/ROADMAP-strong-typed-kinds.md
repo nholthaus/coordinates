@@ -33,32 +33,48 @@ Keep straight-line and geodesic distances as separate measurements. A distance
 alone cannot recover the endpoints. For two geodetic positions use
 `a.slantRangeTo(b)` or `a.geodesicDistanceTo(b)` to choose the measurement.
 
-## C. Remaining type checks
+## C. Type checks through conversion
 
-[Issue #24](https://github.com/nholthaus/coordinates/issues/24) covers the public
-calls. The [coordinate tests](../test/coordinateTest.h) build positions directly
-from named components and mix them with ordinary literals. In
-`LLA(site.latitude(), site.longitude(), 100_ft)` the angles carry their meanings
-into the constructor. Swapping those angles is a compile-time error. Passing
-two untagged degree literals leaves their order to the caller.
+The [constructor and setter checks](https://github.com/nholthaus/coordinates/issues/24)
+and the [frame conversion checks](https://github.com/nholthaus/coordinates/issues/27)
+share one definition of each spherical frame's axes. For example,
+`LLA(site.latitude(), site.longitude(), 100_ft)` compiles. Swapping those
+named angles fails. A geodetic altitude cannot stand in for an AER range.
 
-[Position aliases](../src/coordinates_fwd.h) still store ordinary units.
-Geodetic and AER positions with the default units both expose a tuple of two angles
-and a length. The [named getters](../src/axisAccessors.h) restore different tags.
-The tuple alone cannot tell a latitude from an azimuth or a height from a range.
+[Frame edges](../src/frameOfReference.h) interpret the stored components as
+latitude, longitude and a datum-specific height, or as azimuth, elevation and
+straight-line range. The [axis table](../src/frameAxes.h) reads those same
+kinds and the graph's local-frame trait. Cartesian frames share one length
+definition. Their basis comes from the frame and the origin, including any
+parent frame of a rigid mount.
 
-[Issue #27](https://github.com/nholthaus/coordinates/issues/27) tracks the internal work.
+### Compatibility
 
-1. Carry the distinction through [frame conversion](../src/frameOfReference.h)
-   and [local shortcuts](../src/frameAxes.h). Compare the direct and general paths
-   at the same anchor. Check distinct origins and preserve explicit zero anchors.
-2. Before changing public tuple types, test `point()`, `setPoint()`, structured
-   bindings and custom storage units. Preserve documented calls or provide a
-   migration example. Check the effect on Cartesian rotation and body frames
-   before introducing additional component tags.
+`point()`, `setPoint(tuple)` and structured bindings keep their original units
+and tuple types. For example, the following angles and range retain radians
+and feet. Only the named getters identify what the axes represent.
 
-For each rejected call, compile the corresponding valid expression too. A
-`requires` expression alone can miss a diagnostic inside a template body.
-For numerical comparisons use [unit-aware tolerances](../test/gtest_units.h).
-Include metre and foot heights and mixed degree and radian inputs. Compare
-against a known answer as well as a round trip.
+```cpp
+using Look = PositionAER<datums::WGS84_G1674, radians, feet>;
+const LLA site(0_deg, 0_deg, 12_m);
+const ENU target(3_m, 4_m, 12_m, site);
+const Look look = target;
+const auto [azimuth, elevation, range] = look.point();
+Look copy(site);
+copy.setPoint(look.point());
+```
+
+Two plain angles and a length can still describe either frame. Use the named
+getters when passing individual quantities between positions. Explicitly
+choosing a new origin can require translation, even when all three origin
+components are zero.
+
+### Verification
+
+The [coordinate suite](../test/coordinateTest.h) checks the ENU to NED axis
+swap and ellipsoidal height identity at compile time. At runtime it compares
+the local shortcut and the general conversion on a 3–4–5 triangle at three
+heights, checks an offset mount yawed through 90° and projects it between
+two equatorial sites. The [vertical datum tests](../test/verticalDatumTest.h)
+exercise the separate lookup-backed path. An ellipsoidal height already in
+the reference frame passes through unchanged.

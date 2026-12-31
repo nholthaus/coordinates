@@ -315,6 +315,88 @@ namespace
 		EXPECT_FALSE(look.isSame(AER(0_deg, 10_deg, 106_m, west), bounds));
 	}
 
+	// The two spherical frames deliberately retain the same storage contract.
+	// Their conversion edges must reject each other's named quantities.
+	template<class Frame, class A, class B, class R>
+	concept packsAxes = requires(A a, B b, R r) { Frame::axes::point(a, b, r); };
+
+	static_assert(std::same_as<LLA::tuple_type, AER::tuple_type>);
+	static_assert(packsAxes<Geodetic3DFrame<Wgs>, angles::Latitude, angles::Longitude, heights::Ellipsoidal>);
+	static_assert(!packsAxes<Geodetic3DFrame<Wgs>, angles::Longitude, angles::Latitude, heights::Ellipsoidal>);
+	static_assert(!packsAxes<Geodetic3DFrame<Wgs>, angles::Latitude, angles::Longitude, heights::Orthometric>);
+	static_assert(packsAxes<AERFrame<Wgs>, angles::Azimuth, angles::Elevation, ranges::Euclidean>);
+	static_assert(!packsAxes<AERFrame<Wgs>, angles::Azimuth, angles::Elevation, heights::Ellipsoidal>);
+
+	static_assert([] {
+		const LLA zero(0_deg, 0_deg, 0_m);
+		const ENU source(3_m, 4_m, 12_m, zero, 2024_yr);
+		const NED direct = source;
+		NED general(zero);
+		coordinates::convert(source, general);
+		const auto [north, east, down] = direct.point();
+		return north == 4_m && east == 3_m && down == -12_m && general.point() == direct.point() &&
+		       direct.hasOrigin() && direct.date() == 2024_yr &&
+		       coordinates::convert<NEDFrame<Wgs>, ENUFrame<Wgs>>(direct.point(), direct.frameData()) == source.point();
+	}());
+
+	static_assert([] {
+		using Geo = Geodetic3DFrame<Wgs>;
+		const PositionGeodetic<Wgs, radians, feet> source(0_rad, 0_rad, 100_ft);
+		const auto base = coordinates::convert<Geo, Geo::base_frame_type>(source.point());
+		return std::get<2>(base) == 30.48_m &&
+		       coordinates::convert<Geo::base_frame_type, Geo>(base) == base;
+	}());
+
+	TEST_F(CoordinateTest, lookAnglesUseTheDestinationOriginOnBothPaths)
+	{
+		const LLA site(0_deg, 0_deg, 12_m);
+		const PositionENU<Wgs, feet> source(3_m, 4_m, 12_m, site);
+		using Look = PositionAER<Wgs, radians, feet>;
+		const auto check = [&](const LLA& anchor, degrees<> elevation, meters<> range)
+		{
+			const Look projected(source, anchor);
+			Look general(anchor);
+			coordinates::convert(source, general);
+			const auto [az, el, r] = projected.point();
+			static_assert(std::same_as<Look::tuple_type, std::tuple<radians<>, radians<>, feet<>>>);
+			EXPECT_UNITS_NEAR(36.869897645844_deg, az, 1e-10_deg);
+			EXPECT_UNITS_NEAR(elevation, el, 1e-9_deg);
+			EXPECT_UNITS_NEAR(range, r, 1e-8_m);
+			EXPECT_EQ(anchor.point(), projected.origin().point());
+			EXPECT_EQ(projected.point(), general.point());
+			Look copy(anchor);
+			copy.setPoint(projected.point());
+			EXPECT_UNITS_NEAR(range, copy.range(), 1e-8_m);
+		};
+		// At 12 m the 3-4-5 horizontal triangle and the 12 m rise give 13 m.
+		check(site, 67.38013505196_deg, 13_m);
+		// At 24 m the target is level. At the explicit zero origin it is 24 m above.
+		check(LLA(0_deg, 0_deg, 24_m), 0_deg, 5_m);
+		check(LLA(0_deg, 0_deg, 0_m), 78.23171106798_deg, 24.515301344263_m);
+	}
+
+	TEST_F(CoordinateTest, rotatedMountInheritsItsNedOriginAcrossProjection)
+	{
+		using Mount = BodyFrame<NEDFrame<Wgs>, BodyTransform<4_m, 5_m, 6_m, 90_deg, 0_deg, 0_deg>>;
+		Coordinate<Mount, CartesianTuple> point(2_m, 3_m, 6_m);
+		const LLA site(0_deg, 90_deg, 0_m);
+		point.setFrameData(FrameData(site.point()));
+
+		// Yaw maps (2,3,6) to (-3,2,6) before the offset. NED becomes (1,7,12).
+		const ENU local(point, site);
+		EXPECT_UNITS_NEAR(7_m, local.east(), 1e-12_m);
+		EXPECT_UNITS_NEAR(1_m, local.north(), 1e-12_m);
+		EXPECT_UNITS_NEAR(-12_m, local.up(), 1e-12_m);
+
+		// At 90 E the target's ECEF axes are (-7, a - 12, 1). At Greenwich
+		// east follows +Y, north follows +Z and up starts at X = a.
+		ENU moved(LLA(0_deg, 0_deg, 0_m));
+		moved = point;
+		EXPECT_UNITS_NEAR(6378125_m, moved.east(), 1e-8_m);
+		EXPECT_UNITS_NEAR(1_m, moved.north(), 1e-8_m);
+		EXPECT_UNITS_NEAR(-6378144_m, moved.up(), 1e-8_m);
+	}
+
 	TEST_F(CoordinateTest, localProjectionPreservesStorageUnits)
 	{
 		const LLA origin(0_deg, 0_deg, 0_m);

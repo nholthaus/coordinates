@@ -47,8 +47,31 @@ if (COORDINATES_TEST_EGM96_FILE)
 endif()
 
 if (COORDINATES_ENABLE_GEOTIFF)
+    set(COORDINATES_TEST_EGM2008_FILE "" CACHE FILEPATH "Optional local PROJ us_nga_egm08_25.tif")
+    if (COORDINATES_TEST_EGM2008_FILE)
+        if (NOT EXISTS "${COORDINATES_TEST_EGM2008_FILE}")
+            message(FATAL_ERROR "COORDINATES_TEST_EGM2008_FILE must point to us_nga_egm08_25.tif")
+        endif()
+        set_source_files_properties(suites/egm2008test.cpp PROPERTIES
+            COMPILE_DEFINITIONS "COORDINATES_TEST_EGM2008_FILE=\"${COORDINATES_TEST_EGM2008_FILE}\"")
+    endif()
     # Write small deterministic fixtures through the same installed GDAL package.
     target_link_libraries(coordTest PRIVATE GDAL::GDAL)
+    set(COORDINATES_TEST_COPERNICUS_DIR "" CACHE PATH "Optional GLO-90 N71 E179 and W180 tiles for the antimeridian test")
+    if (COORDINATES_TEST_COPERNICUS_DIR)
+        set_property(SOURCE suites/geotiffterraintest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            "COORDINATES_TEST_COPERNICUS_DIR=\"${COORDINATES_TEST_COPERNICUS_DIR}\"")
+    endif()
+
+    set(COORDINATES_TEST_3DEP_FILE "" CACHE FILEPATH "Optional USGS n42w070 one arc-second DEM from 2023-01-17")
+    if (COORDINATES_TEST_3DEP_FILE)
+        file(SHA256 "${COORDINATES_TEST_3DEP_FILE}" _3dep_hash)
+        if (NOT _3dep_hash STREQUAL "db52691b722394b1f473d34c6dd47961cf7a9ddffc8e411e4952b72a6189f203")
+            message(FATAL_ERROR "The Cape Cod reference values require the n42w070 tile documented in docs/geotiff.md")
+        endif()
+        set_property(SOURCE suites/geotiffterraintest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            "COORDINATES_TEST_3DEP_FILE=\"${COORDINATES_TEST_3DEP_FILE}\"")
+    endif()
 endif()
 
 target_include_directories(coordTest PRIVATE

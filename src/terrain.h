@@ -45,8 +45,19 @@ inline namespace coordinates
 {
 	enum class TerrainSurface { Ground, TopSurface, Unspecified };
 
+	// Native grid coordinates carry no realization or transformation to another frame.
+	namespace terrainReferences
+	{
+		struct NAD83 {};
+		struct NAVD88 {};
+	}
+
 	namespace terrainDetail
 	{
+		template<class Horizontal, class Vertical>
+		concept nativeNAD83 = std::same_as<Horizontal, terrainReferences::NAD83> &&
+		                      std::same_as<Vertical, terrainReferences::NAVD88>;
+
 		// A dataset can name a vertical reference even in builds that omit its correction table.
 		template<class Vertical>
 		inline constexpr bool hasCorrection = is_vertical_datum<Vertical>
@@ -96,10 +107,11 @@ inline namespace coordinates
 
 	/// One referenced elevation. A geoid can be named even when its correction table is unavailable.
 	template<class Horizontal, class Vertical, TerrainSurface Surface>
-	    requires is_horizontal_datum<Horizontal> && (!is_datum<Horizontal>) &&
-	             (std::same_as<Vertical, typename Horizontal::reference_ellipsoid> ||
-	              (std::same_as<geoid_reference_ellipsoid_t<Vertical>, typename Horizontal::reference_ellipsoid> &&
-	               (is_geoid<Vertical> || std::same_as<typename Vertical::height_type, heights::Orthometric>)))
+	    requires terrainDetail::nativeNAD83<Horizontal, Vertical> ||
+	             (is_horizontal_datum<Horizontal> && (!is_datum<Horizontal>) &&
+	              (std::same_as<Vertical, typename Horizontal::reference_ellipsoid> ||
+	               (std::same_as<geoid_reference_ellipsoid_t<Vertical>, typename Horizontal::reference_ellipsoid> &&
+	                (is_geoid<Vertical> || std::same_as<typename Vertical::height_type, heights::Orthometric>))))
 	struct Elevation
 	{
 		using horizontal_datum   = Horizontal;
@@ -156,6 +168,22 @@ inline namespace coordinates
 			return result;
 		}
 
+		/// A supplied undulation grid must match this source's vertical reference.
+		/// Changing height reference preserves both the horizontal frame and the surface.
+		template<class Model>
+		    requires std::same_as<Model, typename elevation_type::vertical_reference> &&
+		             requires(const Model& model, angles::Latitude lat, angles::Longitude lon, heights::Orthometric h) {
+			             { model.ellipsoidal(lat, lon, h) } -> std::same_as<TerrainResult<heights::Ellipsoidal>>;
+		             }
+		[[nodiscard]] auto elevation(angles::Latitude lat, angles::Longitude lon, const Model& model) const
+		{
+			using Reading = Elevation<typename elevation_type::horizontal_datum, typename Model::reference_ellipsoid,
+			                          elevation_type::surface>;
+			return elevation(lat, lon).and_then([&](const auto& point) {
+				return model.ellipsoidal(lat, lon, point.height).transform([](auto h) { return Reading{h}; });
+			});
+		}
+
 		/// Accept a geodetic point or an inverse projection in the same horizontal frame. Ignore altitude.
 		template<class Location>
 		    requires std::same_as<ecef_horizontal_datum_t<typename Location::datum_type>, typename elevation_type::horizontal_datum> &&
@@ -166,6 +194,16 @@ inline namespace coordinates
 		[[nodiscard]] constexpr result_type elevation(const Location& p) const
 		{
 			return elevation(p.latitude(), p.longitude());
+		}
+
+		template<class Location, class Model>
+		    requires requires(const Terrain& terrain, const Location& p, const Model& model) {
+			    terrain.elevation(p);
+			    terrain.elevation(p.latitude(), p.longitude(), model);
+		    }
+		[[nodiscard]] auto elevation(const Location& p, const Model& model) const
+		{
+			return elevation(p.latitude(), p.longitude(), model);
 		}
 
 		/// Measure clearance in the source reference. A top-surface model cannot identify bare ground.
