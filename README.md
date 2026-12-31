@@ -1475,6 +1475,14 @@ const auto surface = terrain.elevation(-42_deg, 147_deg);
 ```
 
 The result retains its EGM2008 height reference. The surface can include trees and buildings.
+For the height above the WGS84 ellipsoid, pass a [local undulation grid](docs/geotiff.md#convert-between-egm2008-and-wgs84-heights).
+
+```cpp
+const geoids::EGM2008 model{"us_nga_egm08_25.tif"};
+const auto height = terrain.elevation(-42_deg, 147_deg, model);
+```
+
+Use `terrain.elevation(site, model)` with a position in the grid's horizontal frame.
 Pass [adjacent tiles](docs/geotiff.md#cross-a-file-boundary) together to interpolate across a seam.
 An absent neighbour returns `OutsideCoverage` when its samples are needed.
 

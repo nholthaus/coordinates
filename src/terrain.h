@@ -196,6 +196,16 @@ inline namespace coordinates
 			return elevation(p.latitude(), p.longitude());
 		}
 
+		template<class Location, class Model>
+		    requires requires(const Terrain& terrain, const Location& p, const Model& model) {
+			    terrain.elevation(p);
+			    terrain.elevation(p.latitude(), p.longitude(), model);
+		    }
+		[[nodiscard]] auto elevation(const Location& p, const Model& model) const
+		{
+			return elevation(p.latitude(), p.longitude(), model);
+		}
+
 		/// Measure clearance in the source reference. A top-surface model cannot identify bare ground.
 		template<class Position>
 		    requires (elevation_type::surface != TerrainSurface::TopSurface) &&

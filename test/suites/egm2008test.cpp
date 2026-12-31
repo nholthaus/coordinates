@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if defined(COORDINATES_ENABLE_GEOTIFF) && COORDINATES_ENABLE_GEOTIFF
 #include "geotiffterrain.h"
+#include "coordinates.h"
 
 #include <gdal.h>
 #include <gdal_frmts.h>
@@ -27,6 +28,12 @@ namespace
 		{ grid.elevation(0_deg, 0_deg, model) } -> std::same_as<TerrainResult<EllipsoidalSurface>>;
 	};
 	static_assert(corrects<Surface, Model> && !corrects<Surface, geoids::EGM96>);
+	template<class P>
+	concept acceptsSite = requires(const Surface& field, const P& p, const Model& model) {
+		{ field.elevation(p, model) } -> std::same_as<TerrainResult<EllipsoidalSurface>>;
+	};
+	using Native = PositionGeodetic<Datum<Frame>>;
+	static_assert(acceptsSite<Native> && !acceptsSite<LLA>);
 	static_assert(!corrects<Terrain<GeoTIFF<Frame, geoids::EGM96, TerrainSurface::Ground>>, Model>);
 	static_assert(!std::is_invocable_v<decltype(&Model::ellipsoidal), Model, angles::Latitude,
 	                                   angles::Longitude, heights::Ellipsoidal>);
@@ -132,6 +139,10 @@ namespace
 		const auto height = terrain.elevation(0_deg, 180_deg, model);
 		ASSERT_TRUE(height);
 		EXPECT_DOUBLE_EQ(height->height.raw(), 34);
+		const Native site(0_deg, -180_deg, 800_m);
+		const auto typed = terrain.elevation(site, model);
+		ASSERT_TRUE(typed);
+		EXPECT_DOUBLE_EQ(typed->height.raw(), 34);
 	}
 
 #ifdef COORDINATES_TEST_EGM2008_FILE

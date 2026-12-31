@@ -1,5 +1,8 @@
 #include <coordinates.h>
 #include <egm96gravity.h>
+#if defined(COORDINATES_ENABLE_GEOTIFF) && COORDINATES_ENABLE_GEOTIFF
+#include <geotiffterrain.h>
+#endif
 #include <cmath>
 
 int main()
@@ -21,6 +24,12 @@ int main()
     const ECEF ecef = site;
     if (ecef.date() != site.date())
         return 1;
+
+#if defined(COORDINATES_ENABLE_GEOTIFF) && COORDINATES_ENABLE_GEOTIFF
+    const geoids::EGM2008 geoid;
+    if (geoid.undulation(site.latitude(), site.longitude()) != std::unexpected(TerrainError::ConversionUnavailable))
+        return 1;
+#endif
 
     // The displacement keeps the site's axes and epoch across the vector migration.
     const ENU a(10_m, 20_m, 30_m, site, site.date());
