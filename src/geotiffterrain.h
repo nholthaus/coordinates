@@ -4,8 +4,11 @@
 #include "terrain.h"
 
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
+#include <vector>
 
 inline namespace coordinates
 {
@@ -45,12 +48,31 @@ inline namespace coordinates
 			[[nodiscard]] TerrainResult<meters<>> sample(angles::Latitude lat, angles::Longitude lon) const;
 
 		private:
+			friend class RasterSet;
+			[[nodiscard]] TerrainResult<meters<>> read(double x, double y) const;
 			struct Dataset;
 			std::shared_ptr<const Dataset> m_dataset;
 		};
+
+		class RasterSet
+		{
+		public:
+			RasterSet(std::span<const std::filesystem::path> files, int verticalEPSG, RasterUnit unit, std::optional<double> noData);
+			[[nodiscard]] const GeoTIFFGrid& grid(std::size_t i) const { return m_tiles.at(i).source.grid(); }
+			[[nodiscard]] TerrainResult<meters<>> sample(angles::Latitude lat, angles::Longitude lon) const;
+
+		private:
+			struct Tile
+			{
+				Raster source;
+				double column, row;
+			};
+			std::vector<Tile> m_tiles;
+			double m_west, m_north, m_period = 0;
+		};
 	}
 
-	/// One local north-up WGS84 elevation grid. Declare the realization, vertical reference,
+	/// One or more aligned local north-up WGS84 grids. Declare the realization, vertical reference,
 	/// surface and band units from the product specification, including when the TIFF omits them.
 	template<class Horizontal, class Vertical, TerrainSurface Surface>
 	    requires (std::same_as<Horizontal, horizontalDatums::WGS84_G1150> ||
@@ -66,20 +88,27 @@ inline namespace coordinates
 
 	public:
 		explicit GeoTIFF(const std::filesystem::path& file, RasterUnit unit, std::optional<double> noData = {})
-		    : m_raster(file, verticalEPSG, unit, noData) {}
+		    : GeoTIFF(std::span(&file, 1), unit, noData) {}
 
-		[[nodiscard]] const GeoTIFFGrid& grid() const noexcept { return m_raster.grid(); }
+		explicit GeoTIFF(std::initializer_list<std::filesystem::path> files, RasterUnit unit, std::optional<double> noData = {})
+		    : GeoTIFF(std::span(files), unit, noData) {}
+
+		explicit GeoTIFF(std::span<const std::filesystem::path> files, RasterUnit unit, std::optional<double> noData = {})
+		    : m_raster(std::make_shared<terrainDetail::RasterSet>(files, verticalEPSG, unit, noData)) {}
+
+		[[nodiscard]] const GeoTIFFGrid& grid() const noexcept { return m_raster->grid(0); }
+		[[nodiscard]] const GeoTIFFGrid& grid(std::size_t i) const { return m_raster->grid(i); }
 
 		[[nodiscard]] TerrainResult<Reading> sample(angles::Latitude lat, angles::Longitude lon) const
 		{
-			const auto height = m_raster.sample(lat, lon);
+			const auto height = m_raster->sample(lat, lon);
 			if (!height)
 				return std::unexpected(height.error());
 			return Reading{*height};
 		}
 
 	private:
-		terrainDetail::Raster m_raster;
+		std::shared_ptr<const terrainDetail::RasterSet> m_raster;
 	};
 
 	/// Copernicus GLO-30 and GLO-90 surface posts, including buildings and vegetation.
@@ -87,7 +116,13 @@ inline namespace coordinates
 	{
 	public:
 		explicit CopernicusDEM(const std::filesystem::path& file)
-		    : GeoTIFF(file, RasterUnit::Meters)
+		    : CopernicusDEM(std::span(&file, 1)) {}
+
+		explicit CopernicusDEM(std::initializer_list<std::filesystem::path> files)
+		    : CopernicusDEM(std::span(files)) {}
+
+		explicit CopernicusDEM(std::span<const std::filesystem::path> files)
+		    : GeoTIFF(files, RasterUnit::Meters)
 		{
 			if (!grid().pointRegistered)
 				throw TerrainException(TerrainError::WrongReference);

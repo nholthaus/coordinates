@@ -1469,7 +1469,8 @@ const auto surface = terrain.elevation(-42_deg, 147_deg);
 ```
 
 The result retains its EGM2008 height reference. The surface can include trees and buildings.
-Each reader samples one file and reports positions outside its sample centres.
+Pass [adjacent tiles](docs/geotiff.md#cross-a-file-boundary) together to interpolate across a seam.
+An absent neighbour returns `OutsideCoverage` when its samples are needed.
 
 Include `<terrain.h>` for the source interface. It works with DTED disabled.
 Implement one const `sample` function. Select the horizontal datum, the vertical

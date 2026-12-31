@@ -12,7 +12,9 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -39,6 +41,7 @@ namespace
 		using Handle = std::unique_ptr<void, decltype(&GDALClose)>;
 		const std::string file = std::string(testing::UnitTest::GetInstance()->current_test_info()->name()) + ".tif";
 		const std::string cog = file + ".cog.tif";
+		const std::array<std::filesystem::path, 4> tiles{file + ".nw.tif", file + ".ne.tif", file + ".sw.tif", file + ".se.tif"};
 		std::array<double, 6> transform{179.375, 0.25, 0, 72.0625, 0, -0.125};
 		std::array<float, 6> pixels{-2, 0, 2, 6, 8, 10};
 
@@ -50,6 +53,8 @@ namespace
 
 		void TearDown() override
 		{
+			for (const auto& tile : tiles)
+				std::filesystem::remove(tile);
 			for (const auto& path : {file, cog})
 			{
 				std::filesystem::remove(path);
@@ -62,7 +67,14 @@ namespace
 		void write(const char* crs = "EPSG:4326", const char* registration = "Point",
 		           const char* unit = "", bool scaled = false, bool mask = false, bool fill = false)
 		{
-			Handle dataset(GDALCreate(GDALGetDriverByName("GTiff"), file.c_str(), 3, 2, 1, GDT_Float32, nullptr), GDALClose);
+			writeGrid(file, 3, 2, pixels, crs, registration, unit, scaled, mask, fill);
+		}
+
+		void writeGrid(const std::string& path, int width, int height, std::span<float> values,
+		               const char* crs, const char* registration, const char* unit, bool scaled, bool mask, bool fill)
+		{
+			ASSERT_EQ(values.size(), static_cast<std::size_t>(width * height));
+			Handle dataset(GDALCreate(GDALGetDriverByName("GTiff"), path.c_str(), width, height, 1, GDT_Float32, nullptr), GDALClose);
 			ASSERT_TRUE(dataset);
 			if (crs)
 			{
@@ -83,12 +95,37 @@ namespace
 			{
 				ASSERT_EQ(CE_None, GDALSetRasterNoDataValue(band, -9999));
 			}
-			ASSERT_EQ(CE_None, GDALRasterIO(band, GF_Write, 0, 0, 3, 2, pixels.data(), 3, 2, GDT_Float32, 0, 0));
+			ASSERT_EQ(CE_None, GDALRasterIO(band, GF_Write, 0, 0, width, height, values.data(), width, height, GDT_Float32, 0, 0));
 			if (mask)
 			{
 				ASSERT_EQ(CE_None, GDALCreateMaskBand(band, GMF_PER_DATASET));
 				std::array<unsigned char, 6> valid{255, 255, 255, 255, 0, 255};
 				ASSERT_EQ(CE_None, GDALRasterIO(GDALGetMaskBand(band), GF_Write, 0, 0, 3, 2, valid.data(), 3, 2, GDT_Byte, 0, 0));
+			}
+		}
+
+		// Same asymmetric plane as the small fixture. Adjacent tiles omit shared posts.
+		void plane(const char* registration, int missing = -1)
+		{
+			transform = {169.875, 0.25, 0, 72.0625, 0, -0.125};
+			std::array<float, 24> whole{};
+			for (int i = 0; i < 24; ++i)
+				whole[i] = static_cast<float>(-2 + 2 * (i % 6) + 8 * (i / 6));
+			writeGrid(file, 6, 4, whole, "EPSG:4326", registration, "m", false, false, false);
+			for (int i = 0; i < 4; ++i)
+			{
+				const int x = 3 * (i % 2), y = 2 * (i / 2);
+				transform[0] = 169.875 + x * 0.25;
+				transform[3] = 72.0625 - y * 0.125;
+				// Store the eastern tiles with a different scale and offset.
+				for (int j = 0; j < 6; ++j)
+				{
+					const auto h = whole[(y + j / 3) * 6 + x + j % 3];
+					pixels[j] = x ? (h + 10) / 2 : h;
+				}
+				if (i == missing)
+					pixels[0] = -9999;
+				writeGrid(tiles[i].string(), 3, 2, pixels, "EPSG:4326", registration, "m", x != 0, false, i == missing);
 			}
 		}
 
@@ -105,6 +142,124 @@ namespace
 			}
 		}
 	};
+
+	TEST_F(GeoTIFFTest, TileEdgesAndFourWayCornerMatchOneGridRegardlessOfFileOrder)
+	{
+		plane("Point");
+		const Terrain whole{CopernicusDEM{file}};
+		const Terrain forward{CopernicusDEM{tiles}};
+		const CopernicusDEM reversed{tiles[3], tiles[2], tiles[1], tiles[0]};
+		const Terrain backward{reversed};
+		EXPECT_EQ(reversed.grid().file, tiles[3]);
+		EXPECT_EQ(reversed.grid(3).file, tiles[0]);
+		for (int i = 0; i <= 20; ++i)
+			for (int j = 0; j <= 12; ++j)
+			{
+				const Native p(degrees<>(72 - j / 32.), degrees<>(170 + i / 16.), 0_m);
+				const double expected = whole.elevation(p).value().height.raw();
+				EXPECT_DOUBLE_EQ(-2 + i / 2. + 2 * j, expected);
+				EXPECT_DOUBLE_EQ(expected, forward.elevation(p).value().height.raw());
+				EXPECT_DOUBLE_EQ(expected, backward.elevation(p).value().height.raw());
+			}
+	}
+
+	TEST_F(GeoTIFFTest, AreaSeamsRequireOnlyContributingNeighboursAndPropagateVoids)
+	{
+		plane("Area", 3);
+		const Terrain incomplete{Ground{{tiles[0], tiles[1], tiles[2]}, RasterUnit::Meters}};
+		const Terrain field{Ground{tiles, RasterUnit::Meters}};
+		EXPECT_DOUBLE_EQ(11, incomplete.elevation(71.875_deg, 170.625_deg).value().height.raw());
+		EXPECT_DOUBLE_EQ(14, field.elevation(71.8125_deg, 170.5_deg).value().height.raw());
+		EXPECT_EQ(incomplete.elevation(71.8125_deg, 170.625_deg), std::unexpected(TerrainError::OutsideCoverage));
+		EXPECT_EQ(field.elevation(71.8125_deg, 170.625_deg), std::unexpected(TerrainError::NoData));
+		EXPECT_EQ(field.elevation(71.75_deg, 170.75_deg), std::unexpected(TerrainError::NoData));
+		EXPECT_EQ(field.elevation(72_deg, 171.375_deg), std::unexpected(TerrainError::OutsideCoverage));
+	}
+
+	TEST_F(GeoTIFFTest, AdjacentPostsAndAreaCentresCanStraddleTheAntimeridian)
+	{
+		// The GLO-90 files at 71 N are spaced 9 arcseconds across and 3 down.
+		constexpr double dx = 1. / 400, dy = 1. / 1200;
+		for (const auto registration : {"Point", "Area"})
+		{
+			const double shift = std::string_view(registration) == "Point" ? 0. : dx / 2;
+			transform = {180 - 3.5 * dx + shift, dx, 0, 72 + dy / 2, 0, -dy};
+			pixels = {-2, 0, 2, 6, 8, 10};
+			writeGrid(file, 3, 2, pixels, "EPSG:4326", registration, "m", false, false, false);
+			transform[0] = -180 - dx / 2 + shift;
+			pixels = {4, 6, 8, 12, 14, 16};
+			writeGrid(cog, 3, 2, pixels, "EPSG:4326", registration, "m", false, false, false);
+			const Terrain field{Ground{{file, cog}, RasterUnit::Meters}};
+			EXPECT_NEAR(3, field.elevation(72_deg, degrees<>(180 - dx / 2 + shift)).value().height.raw(), 1e-9);
+			EXPECT_NEAR(shift == 0 ? 4 : 3, field.elevation(72_deg, -180_deg).value().height.raw(), 1e-9);
+			EXPECT_EQ(field.elevation(72_deg, -180_deg)->height.raw(), field.elevation(72_deg, 180_deg)->height.raw());
+			EXPECT_EQ(field.elevation(72_deg, 0_deg), std::unexpected(TerrainError::OutsideCoverage));
+		}
+	}
+
+#ifdef COORDINATES_TEST_COPERNICUS_DIR
+	TEST_F(GeoTIFFTest, CopernicusGLO90AcrossTheDateLineMatchesNativeEdgeColumns)
+	{
+		const std::filesystem::path directory{COORDINATES_TEST_COPERNICUS_DIR};
+		const auto left = directory / "Copernicus_DSM_COG_30_N71_00_E179_00_DEM.tif";
+		const auto right = directory / "Copernicus_DSM_COG_30_N71_00_W180_00_DEM.tif";
+		const Terrain eastward{CopernicusDEM{left, right}};
+		const Terrain westward{CopernicusDEM{right, left}};
+		std::array<double, 1200> a{}, b{};
+		const auto column = [](const std::filesystem::path& path, int x, auto& raw)
+		{
+			const Handle input(GDALOpen(path.string().c_str(), GA_ReadOnly), GDALClose);
+			ASSERT_TRUE(input);
+			ASSERT_EQ(400, GDALGetRasterXSize(input.get()));
+			ASSERT_EQ(1200, GDALGetRasterYSize(input.get()));
+			ASSERT_EQ(CE_None, GDALRasterIO(GDALGetRasterBand(input.get(), 1), GF_Read, x, 0, 1, 1200,
+			                                raw.data(), 1, 1200, GDT_Float64, 0, 0));
+		};
+		ASSERT_NO_FATAL_FAILURE(column(left, 399, a));
+		ASSERT_NO_FATAL_FAILURE(column(right, 0, b));
+		EXPECT_NE(a, b);
+		for (int i = 0; i < 1200; ++i)
+		{
+			const degrees<> lat(72 - i / 1200.);
+			for (const double f : {0., 0.25, 0.5, 0.75, 1.})
+			{
+				const degrees<> lon(180 - (1 - f) / 400.);
+				const double h = (1 - f) * a[i] + f * b[i];
+				ASSERT_NEAR(h, eastward.elevation(lat, lon).value().height.raw(), 1e-7);
+				ASSERT_NEAR(h, westward.elevation(lat, lon).value().height.raw(), 1e-7);
+			}
+		}
+	}
+#endif
+
+	TEST_F(GeoTIFFTest, RejectsConflictingReferencesRegistrationSpacingPhaseAndDuplicatePosts)
+	{
+		plane("Point");
+		const auto check = [&]
+		{
+			try
+			{
+				const Ground source{{tiles[0], file}, RasterUnit::Meters};
+				FAIL() << "Incompatible terrain grids were accepted.";
+			}
+			catch (const TerrainException& error)
+			{
+				EXPECT_EQ(TerrainError::WrongReference, error.error());
+			}
+		};
+		check(); // The whole grid overlaps the northwest tile.
+		write("EPSG:4326+3855");
+		check();
+		write("EPSG:4326", "Area");
+		check();
+		transform[1] = 0.125;
+		write();
+		check();
+		transform[1] = 0.25;
+		transform[0] += 0.03125;
+		write();
+		check();
+	}
 
 	TEST_F(GeoTIFFTest, LocalCOGPreservesSurfaceReferenceAndInterpolatesPointPosts)
 	{

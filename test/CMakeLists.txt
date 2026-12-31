@@ -49,6 +49,11 @@ endif()
 if (COORDINATES_ENABLE_GEOTIFF)
     # Write small deterministic fixtures through the same installed GDAL package.
     target_link_libraries(coordTest PRIVATE GDAL::GDAL)
+    set(COORDINATES_TEST_COPERNICUS_DIR "" CACHE PATH "Optional GLO-90 N71 E179 and W180 tiles for the antimeridian test")
+    if (COORDINATES_TEST_COPERNICUS_DIR)
+        set_property(SOURCE suites/geotiffterraintest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            "COORDINATES_TEST_COPERNICUS_DIR=\"${COORDINATES_TEST_COPERNICUS_DIR}\"")
+    endif()
 endif()
 
 target_include_directories(coordTest PRIVATE

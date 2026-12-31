@@ -63,6 +63,12 @@ inline namespace coordinates
 				                         std::max({1., std::abs(position), std::abs(origin)}) / std::abs(step);
 				return std::abs(index - nearest) <= tolerance ? nearest : index;
 			}
+
+			double interpolate(const std::array<double, 4>& samples, int width, int height, double dx, double dy)
+			{
+				const auto across = [&](int start) { return std::lerp(samples[start], samples[start + width - 1], dx); };
+				return std::lerp(across(0), across((height - 1) * width), dy);
+			}
 		}
 
 		struct Raster::Dataset
@@ -159,7 +165,13 @@ inline namespace coordinates
 				x = pixel(180, g.west.raw(), g.longitudeStep.value());
 			if (!(x >= 0 && x <= g.columns - 1 && y >= 0 && y <= g.rows - 1))
 				return std::unexpected(TerrainError::OutsideCoverage);
+			return read(x, y);
+		}
 
+		TerrainResult<meters<>> Raster::read(double x, double y) const
+		{
+			const auto& data = *m_dataset;
+			const auto& g = data.grid;
 			const int col = static_cast<int>(x), row = static_cast<int>(y);
 			const int width = x == col ? 1 : 2, height = y == row ? 1 : 2;
 			std::array<double, 4> samples{};
@@ -179,12 +191,104 @@ inline namespace coordinates
 				if (!std::isfinite(samples[i]))
 					return std::unexpected(TerrainError::ReadFailure);
 			}
-			const auto across = [&](int start) { return std::lerp(samples[start], samples[start + width - 1], x - col); };
-			const double raw = std::lerp(across(0), across((height - 1) * width), y - row);
+			const double raw = interpolate(samples, width, height, x - col, y - row);
 			const double value = raw * g.scale + g.offset;
 			if (!std::isfinite(value))
 				return std::unexpected(TerrainError::ReadFailure);
 			return g.unit == RasterUnit::Meters ? meters<>(value) : meters<>(units::length::feet<>(value));
+		}
+
+		RasterSet::RasterSet(std::span<const std::filesystem::path> files, int verticalEPSG, RasterUnit unit,
+		                     std::optional<double> noData)
+		    : m_west(180), m_north(-90)
+		{
+			if (files.empty())
+				throw TerrainException(TerrainError::OutsideCoverage);
+			m_tiles.reserve(files.size());
+			for (const auto& file : files)
+			{
+				const auto& tile = m_tiles.emplace_back(Tile{Raster(file, verticalEPSG, unit, noData), 0, 0});
+				m_west = std::min(m_west, tile.source.grid().west.raw());
+				m_north = std::max(m_north, tile.source.grid().north.raw());
+			}
+			if (m_tiles.size() == 1)
+				return;
+
+			const auto& g = grid(0);
+			// The last and first columns can be neighbours at the antimeridian
+			// only when a full revolution is an integral number of steps.
+			const double period = pixel(360, 0, g.longitudeStep.value());
+			if (period == std::round(period))
+				m_period = period;
+			for (auto& tile : m_tiles)
+			{
+				const auto& t = tile.source.grid();
+				tile.column = pixel(t.west.raw(), m_west, g.longitudeStep.value());
+				tile.row = pixel(t.north.raw(), m_north, -g.latitudeStep.value());
+				if (t.pointRegistered != g.pointRegistered || t.longitudeStep.value() != g.longitudeStep.value() ||
+				    t.latitudeStep.value() != g.latitudeStep.value() || tile.column != std::round(tile.column) ||
+				    tile.row != std::round(tile.row) || (m_period > 0 && tile.column + t.columns > m_period))
+					throw TerrainException(TerrainError::WrongReference);
+
+				// Each sample has exactly one owner. Never resolve competing posts by file order.
+				for (const auto& other : m_tiles)
+				{
+					if (&tile == &other)
+						break;
+					const auto& u = other.source.grid();
+					if (tile.column < other.column + u.columns && other.column < tile.column + t.columns &&
+					    tile.row < other.row + u.rows && other.row < tile.row + t.rows)
+						throw TerrainException(TerrainError::WrongReference);
+				}
+			}
+		}
+
+		TerrainResult<meters<>> RasterSet::sample(angles::Latitude lat, angles::Longitude lon) const
+		{
+			if (m_tiles.size() == 1)
+				return m_tiles.front().source.sample(lat, lon);
+
+			const auto& g = grid(0);
+			double x = pixel(lon.raw(), m_west, g.longitudeStep.value());
+			const double y = pixel(lat.raw(), m_north, -g.latitudeStep.value());
+			if (x < 0 && (m_period > 0 || lon.raw() == -180))
+				x = pixel(lon.raw() + 360, m_west, g.longitudeStep.value());
+
+			const auto owner = [&](double col, double row) -> const Tile*
+			{
+				for (const auto& tile : m_tiles)
+				{
+					const auto& t = tile.source.grid();
+					if (col >= tile.column && col < tile.column + t.columns && row >= tile.row && row < tile.row + t.rows)
+						return &tile;
+				}
+				return nullptr;
+			};
+			const double col = std::floor(x), row = std::floor(y);
+			const auto first = owner(col, row);
+			if (!first)
+				return std::unexpected(TerrainError::OutsideCoverage);
+			const auto& t = first->source.grid();
+			if (x - first->column <= t.columns - 1 && y - first->row <= t.rows - 1)
+				return first->source.read(x - first->column, y - first->row);
+
+			// Across a seam, apply each file's mask, fill, scale and offset to its
+			// own contributing posts before interpolating their heights in metres.
+			const int width = x == col ? 1 : 2, height = y == row ? 1 : 2;
+			std::array<double, 4> samples{};
+			for (int j = 0; j < height; ++j)
+				for (int i = 0; i < width; ++i)
+				{
+					const double column = col + i == m_period ? 0 : col + i;
+					const auto tile = owner(column, row + j);
+					if (!tile)
+						return std::unexpected(TerrainError::OutsideCoverage);
+					const auto h = tile->source.read(column - tile->column, row + j - tile->row);
+					if (!h)
+						return std::unexpected(h.error());
+					samples[j * width + i] = h->value();
+				}
+			return meters<>(interpolate(samples, width, height, x - col, y - row));
 		}
 	}
 }
