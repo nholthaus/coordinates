@@ -4,7 +4,7 @@ project(coordinates_consumer LANGUAGES CXX)
 if(COORDINATES_TEST_SUBPROJECT)
     add_subdirectory(../.. coordinates)
 else()
-    find_package(coordinates 2.0.0 EXACT CONFIG REQUIRED)
+    find_package(coordinates 2.1.0 EXACT CONFIG REQUIRED)
 endif()
 
 add_executable(consumer main.cpp)

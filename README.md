@@ -58,7 +58,7 @@ needs to find `units` and any enabled dependencies, such as GDAL, on your packag
 ### Example: Dependency Resolution
 
 ```cmake
-find_package(coordinates 2 CONFIG REQUIRED)
+find_package(coordinates 2.1 CONFIG REQUIRED)
 
 target_link_libraries(my_target
     PRIVATE coordinates::coordinates
@@ -149,7 +149,7 @@ the package search path too.
 ### Example: Typical Integration
 
 ```cmake
-find_package(coordinates 2 CONFIG REQUIRED)
+find_package(coordinates 2.1 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE coordinates::coordinates)
@@ -168,8 +168,10 @@ to height references, named quantities and observer-relative geometry.
 
 ### Migrating local motion and observer queries after 2.0.0
 
-Rebuild applications and libraries that exchange velocity vectors, entities,
-relative positions or rays. The new checks require additional state.
+In 2.1.0, rebuild applications and libraries that exchange velocity vectors,
+entities, relative positions, rays or GeoTIFF readers. The observer changes
+can also require source edits. If an application still needs the old interface,
+use `find_package(coordinates 2.0.0 EXACT CONFIG REQUIRED)` with a 2.0.0 installation.
 
 - Pass the site as the fourth argument when constructing a local velocity.
   An omitted date now inherits the site's date. A component-only vector still

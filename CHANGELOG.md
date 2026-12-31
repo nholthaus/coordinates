@@ -2,10 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
+with a compatibility exception for the observer changes in 2.1.0.
 
 ## [Unreleased]
+
+## [2.1.0]
+
+**Upgrading from 2.0.0** requires a rebuild. Code that names the old
+observer coordinate type or constructs relative rays from a pose needs
+[source changes](README.md#migrating-local-motion-and-observer-queries-after-200).
 
 ### Added
 
@@ -33,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - When using `add_subdirectory`, Coordinates finds its own headers and terrain
   examples under its checkout. Its tests and examples now default to off in
-  a parent build.
+  a parent build (#39).
 
 ## [2.0.0]
 
@@ -298,7 +305,8 @@ and the [installed consumer](test/consumer/main.cpp).
 
 - Initial tagged release.
 
-[Unreleased]: https://github.com/nholthaus/coordinates/compare/2.0.0...HEAD
+[Unreleased]: https://github.com/nholthaus/coordinates/compare/2.1.0...HEAD
+[2.1.0]: https://github.com/nholthaus/coordinates/compare/2.0.0...2.1.0
 [2.0.0]: https://github.com/nholthaus/coordinates/compare/1.1.0...2.0.0
 [1.1.0]: https://github.com/nholthaus/coordinates/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/nholthaus/coordinates/releases/tag/1.0.0
