@@ -29,12 +29,10 @@
 
 // ---------------------------------------------------------------------------------------------------------------------
 //
-/// @brief      Constant-evaluation helpers shared by the rotation-math representations.
-/// @details    Supplies `constexpr` trigonometric primitives used ONLY when a coordinate or rotation conversion is
-///             evaluated in a constant-expression context; at runtime the callers dispatch to the
-///             standard-library / `units` trig for full-accuracy results. Also provides small
-///             dependency-free scalar helpers (dimensionless square root, hypot) so the representations
-///             need no third-party linear-algebra library.
+/// @file       rotationDetail.h
+/// @brief      Scalar math helpers for rotations and coordinate conversions.
+/// @details    The dispatchers use approximations during constant evaluation and call the standard
+///             library at runtime. Angles are in radians.
 //
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -61,6 +59,7 @@ inline namespace coordinates
 		//	CONSTANTS
 		//----------------------------------
 
+		/// The angle of a half turn in radians.
 		inline constexpr double PI = 3.14159265358979323846264338327950288;
 
 		//----------------------------------
@@ -103,11 +102,13 @@ inline namespace coordinates
 			return quadrant < 2 ? sum : -sum;
 		}
 
+		/// Evaluate the sine of an angle in radians during constant evaluation.
 		constexpr double sinConstexpr(double radians) noexcept
 		{
 			return sinCosConstexpr(radians, false);
 		}
 
+		/// Evaluate the cosine of an angle in radians during constant evaluation.
 		constexpr double cosConstexpr(double radians) noexcept
 		{
 			return sinCosConstexpr(radians, true);

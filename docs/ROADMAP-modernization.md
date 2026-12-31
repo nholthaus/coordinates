@@ -43,6 +43,8 @@ The [release checklist](https://github.com/nholthaus/coordinates/issues/32) cove
 
 ### Coordinates 2.2.0
 
+- Phase R covers the [rotation API](../lib/rotation.h), [quaternions](../lib/quaternion.h) and [constant evaluation helpers](../lib/rotationDetail.h). To audit just those headers, set them as Doxygen inputs, clear `USE_MDFILE_AS_MAINPAGE`, set `EXTRACT_ALL = NO` and enable `WARN_IF_UNDOCUMENTED` and `WARN_IF_DOC_ERROR`.
+- Phase 2 uses constrained point and vector traits. The ENU basis in [frameOfReference.h](../src/frameOfReference.h) serves positions and vectors, with NED reusing the same rotation. Retain the factored calculation to preserve runtime rounding. Multiplying by an expanded 3×3 matrix changes the order of the floating-point operations.
 - The original phase 3 [body position](../README.md#body-relative-positions) uses `PositionXYZ<Mount>` and the same coordinate implementation as the other frames. [Tests](../test/bodyFrameTest.h) check units, nested mounts, explicit origins and dates.
 - The original phase 5 [compile-time conversions](../README.md#constant-evaluation) cover angular, Cartesian and dated datum changes. [Conversion checks](../test/coordinateTest.h) require a constant mounted-to-Earth chain and a constant prefix before a runtime geoid lookup. [Helmert checks](../test/helmertTest.h) cover both directions with published examples.
 

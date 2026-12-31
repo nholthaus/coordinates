@@ -29,7 +29,8 @@
 
 // ---------------------------------------------------------------------------------------------------------------------
 //
-/// @brief      Definition of the `Quaternion` class, the canonical rotation representation.
+/// @file       quaternion.h
+/// @brief      Quaternion composition, inversion, vector rotation and interpolation.
 /// @details    A unit `Quaternion` stores an orientation as four dimensionless components (w, x, y, z).
 ///             It is the internal representation the other rotation types (`EulerAngles`, `RotationMatrix`,
 ///             `AxisAngle`) convert to and from. Composition, inversion, vector rotation, and spherical
@@ -77,8 +78,10 @@ inline namespace coordinates
 			//	CONSTRUCTORS
 			//----------------------------------
 
+			/// Construct the identity quaternion (1, 0, 0, 0).
 			constexpr Quaternion() noexcept = default;
 
+			/// Store the scalar component first, followed by the three vector components, without normalization.
 			constexpr Quaternion(dimensionless<> w, dimensionless<> x, dimensionless<> y, dimensionless<> z) noexcept
 			    : m_w(w)
 			    , m_x(x)
@@ -128,7 +131,7 @@ inline namespace coordinates
 			/// The quaternion conjugate (negated vector part). For a unit quaternion this is the inverse rotation.
 			constexpr Quaternion conjugate() const noexcept { return Quaternion(m_w, -m_x, -m_y, -m_z); }
 
-			/// The multiplicative inverse. Equals `conjugate()` for a unit quaternion.
+			/// Return the multiplicative inverse, or the identity if the computed squared norm is zero.
 			constexpr Quaternion inverse() const noexcept
 			{
 				const double n2 = normSquared().value();
@@ -178,9 +181,9 @@ inline namespace coordinates
 			//----------------------------------
 
 			/**
-			 * @brief	Shortest-arc rotation taking unit vector `from` onto unit vector `to`.
-			 * @details	Inputs are treated as directions; their magnitudes are normalized internally.
-			 *			Handles the antiparallel case by choosing an arbitrary perpendicular axis.
+			 * @brief	Find the shortest rotation between two directions.
+			 * @details	Normalizes both directions. A zero vector or nearly parallel directions give the
+			 *			identity. Nearly opposite directions give a half turn about a perpendicular axis.
 			 * @param[in]	from	the source direction, as a dimensionless 3-tuple.
 			 * @param[in]	to		the destination direction, as a dimensionless 3-tuple.
 			 * @return	a unit quaternion rotating `from` onto `to`.
@@ -289,12 +292,14 @@ inline namespace coordinates
 			                  aw * bz + ax * by - ay * bx + az * bw);
 		}
 
-		/// Exact component-wise equality. Prefer an approximate comparison for computed rotations.
+		/// Compare all four components using the equality rules of `units`.
+		/// Opposite unit quaternions represent the same rotation but compare unequal.
 		constexpr bool operator==(const Quaternion& lhs, const Quaternion& rhs) noexcept
 		{
 			return lhs.w() == rhs.w() && lhs.x() == rhs.x() && lhs.y() == rhs.y() && lhs.z() == rhs.z();
 		}
 
+		/// Return true if any corresponding components compare unequal.
 		constexpr bool operator!=(const Quaternion& lhs, const Quaternion& rhs) noexcept { return !(lhs == rhs); }
 	}    // namespace rotation
 }    // namespace coordinates

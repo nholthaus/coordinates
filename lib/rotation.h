@@ -29,17 +29,10 @@
 
 // ---------------------------------------------------------------------------------------------------------------------
 //
-/// @brief      Definitions of the `EulerAngles`, `RotationMatrix`, and `AxisAngle` rotation
-///             representations, and their interconversions with `Quaternion`.
-/// @details    These four representations describe the same object -- a 3D rotation -- in the form best
-///             suited to a given task: `Quaternion` for composition/interpolation, `EulerAngles` for
-///             human-readable yaw/pitch/roll, `RotationMatrix` for direct application to Cartesian
-///             vectors, and `AxisAngle` for an intuitive axis-and-magnitude description. Every
-///             representation converts to and from every other via the quaternion, and every operation is
-///             `constexpr`-capable (using the shared constant-evaluable trig in `rotationDetail.h`) so a
-///             rotation known at compile time is computed at compile time. Euler angles use the intrinsic
-///             Z-Y-X (Tait-Bryan) convention: yaw about Z, then pitch about the new Y, then roll about the
-///             new X -- the aerospace body-axis convention.
+/// @file       rotation.h
+/// @brief      Convert between Euler angles, rotation matrices, axis-angle rotations and quaternions.
+/// @details    Conversions use a quaternion as the intermediate representation and support constant
+///             evaluation. Euler angles follow the intrinsic Z-Y-X (Tait-Bryan) convention.
 //
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -75,8 +68,10 @@ inline namespace coordinates
 		class EulerAngles
 		{
 		public:
+			/// Construct the identity rotation with all three angles zero.
 			constexpr EulerAngles() noexcept = default;
 
+			/// Store yaw about Z, pitch about the new Y and roll about the new X, in degrees.
 			constexpr EulerAngles(degrees<> yaw, degrees<> pitch, degrees<> roll) noexcept
 			    : m_yaw(yaw)
 			    , m_pitch(pitch)
@@ -100,15 +95,16 @@ inline namespace coordinates
 		//	----------------------------------------------------------------------------
 		//	CLASS		AxisAngle
 		//  ----------------------------------------------------------------------------
-		///	@brief		Rotation as a unit axis and an angle about it (right-handed).
-		///	@details	The axis is stored as three dimensionless components and normalized on use; the angle
-		///				is stored in `radians<>`. A zero angle is the identity regardless of axis.
+		///	@brief		A right-handed rotation about a specified axis.
+		///	@details	Conversion to a quaternion normalizes the stored axis. A zero axis gives the identity.
 		//  ----------------------------------------------------------------------------
 		class AxisAngle
 		{
 		public:
+			/// Construct a zero rotation about +Z.
 			constexpr AxisAngle() noexcept = default;
 
+			/// Store the three axis components as supplied and the rotation angle in radians.
 			constexpr AxisAngle(dimensionless<> axisX, dimensionless<> axisY, dimensionless<> axisZ, radians<> angle) noexcept
 			    : m_axisX(axisX)
 			    , m_axisY(axisY)
@@ -117,10 +113,10 @@ inline namespace coordinates
 			{
 			}
 
-			constexpr dimensionless<> axisX() const noexcept { return m_axisX; }
-			constexpr dimensionless<> axisY() const noexcept { return m_axisY; }
-			constexpr dimensionless<> axisZ() const noexcept { return m_axisZ; }
-			constexpr radians<>       angle() const noexcept { return m_angle; }
+			constexpr dimensionless<> axisX() const noexcept { return m_axisX; }    ///< Stored X component of the axis.
+			constexpr dimensionless<> axisY() const noexcept { return m_axisY; }    ///< Stored Y component of the axis.
+			constexpr dimensionless<> axisZ() const noexcept { return m_axisZ; }    ///< Stored Z component of the axis.
+			constexpr radians<>       angle() const noexcept { return m_angle; }    ///< Right-handed angle in radians.
 
 		private:
 			dimensionless<> m_axisX{0.0};
@@ -139,9 +135,10 @@ inline namespace coordinates
 		class RotationMatrix
 		{
 		public:
+			/// Construct the identity matrix.
 			constexpr RotationMatrix() noexcept = default;
 
-			/// Construct from nine row-major elements (m[row][col]).
+			/// Store nine row-major elements. The caller supplies an orthonormal matrix with determinant +1.
 			constexpr RotationMatrix(dimensionless<> m00, dimensionless<> m01, dimensionless<> m02,
 			                         dimensionless<> m10, dimensionless<> m11, dimensionless<> m12,
 			                         dimensionless<> m20, dimensionless<> m21, dimensionless<> m22) noexcept
@@ -152,6 +149,7 @@ inline namespace coordinates
 			/// Element access, row-major, `row`/`col` in [0, 2].
 			constexpr dimensionless<> at(int row, int col) const noexcept { return m_e[static_cast<std::size_t>(row * 3 + col)]; }
 
+			/// Return the identity matrix, which leaves a vector unchanged.
 			static constexpr RotationMatrix identity() noexcept { return RotationMatrix(1, 0, 0, 0, 1, 0, 0, 0, 1); }
 
 			/**
@@ -273,7 +271,7 @@ inline namespace coordinates
 
 		/**
 		 * @brief	Extract the intrinsic Z-Y-X (yaw-pitch-roll) Euler angles of a quaternion.
-		 * @details	Handles gimbal-lock (|pitch| = 90 deg) by assigning the coupled rotation to yaw.
+		 * @details	Near gimbal lock, the result assigns the coupled rotation to yaw and sets roll to zero.
 		 * @param[in]	q	the rotation (normalized internally).
 		 * @return	the equivalent Euler angles, in degrees.
 		 */
@@ -288,9 +286,7 @@ inline namespace coordinates
 
 			const double radToDeg = 180.0 / detail::PI;
 
-			// At |pitch| = 90 deg the yaw and roll axes align (gimbal lock): only their sum (pitch = +90)
-			// or difference (pitch = -90) is observable. Resolve to roll = 0 and place the coupled angle
-			// in yaw, which reproduces the same rotation.
+			// Near either pitch limit, yaw and roll become difficult to distinguish.
 			if (sinPitch > 1.0 - 1e-9 || sinPitch < -1.0 + 1e-9)
 			{
 				const double pitch = detail::asinDouble(sinPitch);
@@ -339,11 +335,17 @@ inline namespace coordinates
 		//	CONVENIENCE CROSS-CONVERSIONS
 		//----------------------------------
 
+		/// Build an active rotation matrix from intrinsic Z-Y-X yaw, pitch and roll.
 		constexpr RotationMatrix toRotationMatrix(const EulerAngles& e) noexcept { return toRotationMatrix(toQuaternion(e)); }
+		/// Build an active rotation matrix about the supplied axis. A zero axis gives the identity.
 		constexpr RotationMatrix toRotationMatrix(const AxisAngle& aa) noexcept { return toRotationMatrix(toQuaternion(aa)); }
+		/// Extract intrinsic Z-Y-X angles in degrees from a rotation matrix.
 		constexpr EulerAngles    toEulerAngles(const RotationMatrix& m) noexcept { return toEulerAngles(toQuaternion(m)); }
+		/// Express an axis-angle rotation as intrinsic Z-Y-X angles in degrees.
 		constexpr EulerAngles    toEulerAngles(const AxisAngle& aa) noexcept { return toEulerAngles(toQuaternion(aa)); }
+		/// Express yaw, pitch and roll as a single rotation about a unit axis.
 		constexpr AxisAngle      toAxisAngle(const EulerAngles& e) noexcept { return toAxisAngle(toQuaternion(e)); }
+		/// Extract a unit axis and a right-handed angle in radians from a rotation matrix.
 		constexpr AxisAngle      toAxisAngle(const RotationMatrix& m) noexcept { return toAxisAngle(toQuaternion(m)); }
 	}    // namespace rotation
 }    // namespace coordinates
